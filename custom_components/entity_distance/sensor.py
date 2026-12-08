@@ -68,15 +68,17 @@ def _pair_device_info(
     b_name: str,
     group_device_id: str | None = None,
 ) -> DeviceInfo:
-    info = DeviceInfo(
+    # via_device_id goes in as a constructor kwarg, not item assignment: DeviceInfo is a
+    # dataclass in HA 2026.11+ (dict-style mutation is deprecated, removed in 2027.12).
+    # Unset when there is no group device, so the field stays Undefined.
+    via = {} if group_device_id is None else {"via_device_id": group_device_id}
+    return DeviceInfo(
         identifiers={(DOMAIN, f"{entry.entry_id}_{pair_key_val[0]}__{pair_key_val[1]}")},
         name=f"{a_name} & {b_name}",
         manufacturer="Entity Distance",
         entry_type=DeviceEntryType.SERVICE,
+        **via,
     )
-    if group_device_id is not None:
-        info["via_device_id"] = group_device_id
-    return info
 
 
 async def async_setup_entry(

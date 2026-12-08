@@ -67,6 +67,11 @@ def _make_sensor(cls, pair_state: PairState):
     return sensor
 
 
+def _di(info):
+    """DeviceInfo as a plain dict: dataclass (HA 2026.11+) or TypedDict (older)."""
+    return info.as_dict() if hasattr(info, "as_dict") else dict(info)
+
+
 class TestPairDeviceInfo:
     def test_via_device_id_set_when_group_device_id_provided(self):
         import unittest.mock as mock
@@ -78,8 +83,9 @@ class TestPairDeviceInfo:
         k = ("person.alice", "person.bob")
 
         info = _pair_device_info(entry, k, "Alice", "Bob", "dev-uuid-123")
-        assert info.get("via_device_id") == "dev-uuid-123"
-        assert "via_device" not in info
+        d = _di(info)
+        assert d.get("via_device_id") == "dev-uuid-123"
+        assert "via_device" not in d
 
     def test_no_via_link_when_group_device_id_none(self):
         import unittest.mock as mock
@@ -90,9 +96,9 @@ class TestPairDeviceInfo:
         entry.entry_id = "eid"
         k = ("person.alice", "person.bob")
 
-        info = _pair_device_info(entry, k, "Alice", "Bob", None)
-        assert "via_device" not in info
-        assert "via_device_id" not in info
+        d = _di(_pair_device_info(entry, k, "Alice", "Bob", None))
+        assert "via_device" not in d
+        assert "via_device_id" not in d
 
 
 class TestSensorValues:
@@ -1796,9 +1802,10 @@ class TestAsyncSetupEntrySensor:
         # Pair sensors carry via_device_id pointing to the group device.
         for sensor in added:
             info = sensor._attr_device_info
-            if info is not None and info.get("identifiers") != {(DOMAIN, "test_entry")}:
-                assert info.get("via_device_id") == "group-device-uuid"
-                assert "via_device" not in info
+            d = _di(info) if info is not None else None
+            if d is not None and d.get("identifiers") != {(DOMAIN, "test_entry")}:
+                assert d.get("via_device_id") == "group-device-uuid"
+                assert "via_device" not in d
 
 
 class TestAltitudeSensor:

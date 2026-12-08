@@ -129,6 +129,11 @@ def _make_same_zone_sensor(
     return sensor
 
 
+def _di(info):
+    """DeviceInfo as a plain dict: dataclass (HA 2026.11+) or TypedDict (older)."""
+    return info.as_dict() if hasattr(info, "as_dict") else dict(info)
+
+
 class TestProximityBinarySensor:
     def test_hold_active_false_when_not_holding(self):
         k = pair_key("person.alice", "person.bob")
@@ -544,9 +549,10 @@ class TestAsyncSetupEntry:
         )
         for sensor in added:
             info = sensor._attr_device_info
-            if info is not None and info.get("identifiers") != {(DOMAIN, "test_entry")}:
-                assert info.get("via_device_id") == "group-device-uuid"
-                assert "via_device" not in info
+            d = _di(info) if info is not None else None
+            if d is not None and d.get("identifiers") != {(DOMAIN, "test_entry")}:
+                assert d.get("via_device_id") == "group-device-uuid"
+                assert "via_device" not in d
 
     @pytest.mark.asyncio
     async def test_pair_devices_omit_via_link_when_group_not_found(self):
@@ -577,8 +583,9 @@ class TestAsyncSetupEntry:
         for sensor in added:
             info = sensor._attr_device_info
             if info is not None:
-                assert "via_device" not in info
-                assert "via_device_id" not in info
+                d = _di(info)
+                assert "via_device" not in d
+                assert "via_device_id" not in d
 
     def test_is_on_when_proximity_true(self):
         k = pair_key("person.alice", "person.bob")

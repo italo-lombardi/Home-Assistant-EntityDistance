@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.9] - 2026-12-08
+
+### Fixed
+
+- **Deprecated dict-style `DeviceInfo` mutation (breaks in HA 2027.12)** — pair devices set their parent link with `info["via_device_id"] = ...`. Since HA 2026.11 `DeviceInfo` is a dataclass and item assignment on it logs `Detected that custom integration 'entity_distance' sets DeviceInfo['via_device_id']` and stops working in Home Assistant 2027.12.0. `via_device_id` is now passed as a constructor keyword (only when a group device exists), which works on both the older TypedDict and the dataclass `DeviceInfo`.
+
+### Changed
+
+- **Minimum Home Assistant version raised to 2026.8** — `DeviceInfo` only gained the `via_device_id` key (and `async_get_or_create` the matching parameter) in HA 2026.8. On 2026.3–2026.7 the pair devices' `via_device_id` was rejected by the device registry, contrary to the 0.4.6 note that the API was stable since 2026.3. `hacs.json` and the README badge now require 2026.8.0.
+
 ## [0.4.8] - 2026-11-13
 
 ### Fixed

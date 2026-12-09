@@ -90,11 +90,17 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
     return s.state;
   }
 
-  function _num(hass, slug, suffix) {
+  // Distance/speed sensors carry a device_class, so HA may display them in ft/mi/mph.
+  // Read them in the sensor's own unit and convert to metres / km/h before formatting.
+  const _TO_M = { m: 1, km: 1000, cm: 0.01, in: 0.0254, ft: 0.3048, yd: 0.9144, mi: 1609.344 };
+  const _TO_KMH = { "km/h": 1, "m/s": 3.6, mph: 1.609344, kn: 1.852 };
+
+  // `toBase` (_TO_M / _TO_KMH) converts by the sensor's unit_of_measurement; unknown/absent unit = raw.
+  function _num(hass, slug, suffix, toBase) {
     const v = _val(hass, slug, suffix);
     if (v === null) return null;
     const n = parseFloat(v);
-    return isNaN(n) ? null : n;
+    return isNaN(n) ? null : n * (toBase?.[hass.states[`sensor.${slug}_${suffix}`].attributes?.unit_of_measurement] ?? 1);
   }
 
   function _formatDistance(m) {
@@ -164,16 +170,10 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
     if (!entityId) return null;
     const s = hass.states[entityId];
     if (!s || s.state === "unknown" || s.state === "unavailable") return null;
-    const state = s.state;
-    // Try to get a human-friendly zone name
-    if (state === "home") return "Home";
-    if (state === "not_home") return "Away";
-    // Zone entity: look up the zone's friendly name
-    const zoneId = `zone.${state}`;
-    const zone = hass.states[zoneId];
-    if (zone?.attributes?.friendly_name) return zone.attributes.friendly_name;
-    // Fallback: capitalize state
-    return state.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+    // A tracker in a zone other than home reports the zone's friendly name as its state.
+    if (s.state === "home") return "Home";
+    if (s.state === "not_home") return "Away";
+    return s.state;
   }
 
   function _dirIcon(dir) {
@@ -221,8 +221,6 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
   // ─── card defaults (also read by the editor so absent keys show their real value) ─
 
   const DEFAULTS = {
-    entity_a: "",
-    entity_b: "",
     title: "",
     show_direction: true,
     show_zone: true,
@@ -504,7 +502,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
 
     static getStubConfig(hass) {
       const pairs = _getPairs(hass);
-      const slug = pairs.length > 0 ? pairs[0].slug : "";
+      const slug = pairs.length > 0 ? pairs[0].slug : "pair_slug"; // placeholder: setConfig requires a slug
       return { slug, ...DEFAULTS };
     }
 
@@ -616,17 +614,17 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
         : html`<strong>${title}</strong>`;
       const compactClass = c.compact ? "compact" : "";
 
-      const distM = _num(this.hass, slug, "distance");
+      const distM = _num(this.hass, slug, "distance", _TO_M);
       const direction = _val(this.hass, slug, "direction");
       const bucket = _val(this.hass, slug, "proximity_zone");
-      const speedKmh = _num(this.hass, slug, "approach_speed");
+      const speedKmh = _num(this.hass, slug, "approach_speed", _TO_KMH);
       const etaMin = _num(this.hass, slug, "estimated_arrival_time");
 
       const _elevState = this.hass.states[`sensor.${slug}_elevation_difference`];
       const _elevAttrs = _elevState?.attributes || {};
       const altA = _elevAttrs.altitude_a_m ?? null;
       const altB = _elevAttrs.altitude_b_m ?? null;
-      const altDelta = _num(this.hass, slug, "elevation_difference");
+      const altDelta = _num(this.hass, slug, "elevation_difference", _TO_M);
       const proxDurMin = _num(this.hass, slug, "proximity_duration");
       const proxTrackingStarted = _val(this.hass, slug, "proximity_tracking_started");
       const proxRate = _num(this.hass, slug, "proximity_rate");
@@ -642,8 +640,9 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
 
       const { nameA, nameB } = this._pairNames(slug);
       const pair = _pairEntities(this.hass, slug);
-      const entityA = c.entity_a || pair.entityA || null;
-      const entityB = c.entity_b || pair.entityB || null;
+      // entity_a/entity_b: absent/"" = the pair's own entity, "none" = no entity (initials).
+      const entityA = c.entity_a === "none" ? null : c.entity_a || pair.entityA || null;
+      const entityB = c.entity_b === "none" ? null : c.entity_b || pair.entityB || null;
       const displayNameA = (entityA && _personName(this.hass, entityA)) || nameA;
       const displayNameB = (entityB && _personName(this.hass, entityB)) || nameB;
 
@@ -882,6 +881,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
       if (!this._config) return;
       const cfg = { ...this._config, [key]: value };
       if (value === undefined || value === "") delete cfg[key];
+      if (key === "slug") { delete cfg.entity_a; delete cfg.entity_b; } // overrides belong to the old pair
       this._config = cfg;
       this.dispatchEvent(new CustomEvent("config-changed", {
         detail: { config: this._config },
@@ -910,7 +910,8 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
         .sort();
       return html`
         <select .value=${current} @change=${e => this._select(key, e)}>
-          <option value="">— None (show initials) —</option>
+          <option value="">— Auto (pair's entity) —</option>
+          <option value="none" ?selected=${current === "none"}>— None (show initials) —</option>
           ${entities.map(id => {
             const name = this.hass.states[id]?.attributes?.friendly_name || id;
             return html`<option value=${id} ?selected=${current === id}>${name} (${id})</option>`;
@@ -953,12 +954,12 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
           <div class="row">
             <label>Person A entity (optional)</label>
             ${this._renderEntitySelect("entity_a", this._config.entity_a || "")}
-            <div class="hint">Used to show avatar photo. Leave blank to show initials.</div>
+            <div class="hint">Auto uses the pair's own entity; None shows initials.</div>
           </div>
           <div class="row">
             <label>Person B entity (optional)</label>
             ${this._renderEntitySelect("entity_b", this._config.entity_b || "")}
-            <div class="hint">Used to show avatar photo. Leave blank to show initials.</div>
+            <div class="hint">Auto uses the pair's own entity; None shows initials.</div>
           </div>
 
           <div class="section-title">Display</div>

@@ -1558,7 +1558,7 @@ class TestProximityTrackingStartedSensorExtra:
 
 
 class TestSettingsSensor:
-    def _make(self):
+    def _make(self, pair_key=None):
         from custom_components.entity_distance.sensor import SettingsSensor
 
         coordinator = MagicMock()
@@ -1585,6 +1585,7 @@ class TestSettingsSensor:
         sensor = SettingsSensor.__new__(SettingsSensor)
         sensor.coordinator = coordinator
         sensor._entry = entry
+        sensor._pair_key = pair_key
         sensor._attr_unique_id = "test_settings"
         sensor._attr_device_info = {}
         return sensor
@@ -1606,6 +1607,17 @@ class TestSettingsSensor:
         assert attrs["require_reliable"] is False
         # All 13 keys present.
         assert len(attrs) == 14
+        # Group-level sensor: no pair entity ids (cards use their absence to skip it).
+        assert "entity_a" not in attrs
+
+    def test_pair_instance_carries_entity_ids(self):
+        sensor = self._make(("person.alice", "person.bob"))
+        attrs = sensor.extra_state_attributes
+        assert attrs["entity_a"] == "person.alice"
+        assert attrs["entity_b"] == "person.bob"
+        assert attrs["proximity_zone"] == "very_near"
+        # The snapshot itself is not mutated.
+        assert "entity_a" not in sensor.coordinator.settings_snapshot
 
     def test_unavailable_when_coordinator_failed(self):
         sensor = self._make()

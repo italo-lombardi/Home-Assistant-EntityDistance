@@ -14,6 +14,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .coordinator import EntityDistanceCoordinator
 from .models import friendly_name
+from .object_ids import EnglishObjectIdMixin
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -46,7 +47,10 @@ async def async_setup_entry(
     )
 
 
-class RefreshButton(CoordinatorEntity[EntityDistanceCoordinator], ButtonEntity):
+class RefreshButton(
+    EnglishObjectIdMixin, CoordinatorEntity[EntityDistanceCoordinator], ButtonEntity
+):
+    _object_id_domain = "button"
     _attr_has_entity_name = True
     _attr_translation_key = "refresh"
 
@@ -128,7 +132,10 @@ class RefreshButton(CoordinatorEntity[EntityDistanceCoordinator], ButtonEntity):
         return get_notify_service(self.hass, webhook_id)
 
 
-class ResetProximityDurationButton(CoordinatorEntity[EntityDistanceCoordinator], ButtonEntity):
+class ResetProximityDurationButton(
+    EnglishObjectIdMixin, CoordinatorEntity[EntityDistanceCoordinator], ButtonEntity
+):
+    _object_id_domain = "button"
     _attr_has_entity_name = True
     _attr_translation_key = "reset_proximity_duration"
     _attr_entity_category = EntityCategory.CONFIG

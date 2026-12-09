@@ -174,7 +174,7 @@ class TestScenarioDailyCommute:
         assert ps3.data_valid
         assert ps3.distance_m < 50
         assert ps3.proximity is True
-        assert ps3.direction in ("approaching", "stationary", None)
+        assert ps3.direction == "approaching"
 
         return coord, t3, ps3
 

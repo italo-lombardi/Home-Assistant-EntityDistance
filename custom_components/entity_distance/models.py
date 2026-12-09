@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from statistics import median
 from typing import TYPE_CHECKING
+
+from homeassistant.util.location import distance as ha_distance
 
 if TYPE_CHECKING:  # pragma: no cover
     from homeassistant.core import HomeAssistant, State
@@ -50,6 +53,65 @@ def pair_key(a: str, b: str) -> tuple[str, str]:
 
 
 @dataclass
+class SpeedUnitDetector:
+    """Learn whether a tracker's raw ``speed`` attribute is m/s or km/h.
+
+    HA defines no unit for a tracker's ``speed`` and every source picks its own
+    (Companion apps send m/s). For a source we cannot identify, compare the reported
+    speed with the speed implied by the tracker's own consecutive positions. The ratio
+    ``implied / reported`` is ~1 for m/s and ~0.28 for km/h; straight-line distance
+    under-estimates the path, so real ratios sit somewhat below those values, which is why
+    the cut-offs are wide and the median is used. Knots (~0.51) and mph (~0.45) fall in
+    the ambiguous band and stay undetected rather than being guessed.
+    Transient (not persisted): re-learned after a restart while the tracker moves.
+    """
+
+    factor: float | None = None  # multiplier raw -> km/h; None until confident
+    ratios: list[float] = field(default_factory=list)
+    prev_lat: float | None = None
+    prev_lon: float | None = None
+    prev_time: datetime | None = None
+
+    MIN_SAMPLES = 8
+    MAX_SAMPLES = 30
+    MS_MIN_MEDIAN = 0.55
+    KMH_MAX_MEDIAN = 0.33
+
+    def observe(
+        self, lat: float, lon: float, acc: float | None, now: datetime, raw_speed: float | None
+    ) -> None:
+        if self.prev_lat == lat and self.prev_lon == lon:
+            return  # no new position (timer tick or attribute-only update)
+        prev_lat, prev_lon, prev_time = self.prev_lat, self.prev_lon, self.prev_time
+        self.prev_lat, self.prev_lon, self.prev_time = lat, lon, now
+        if (
+            prev_lat is None
+            or prev_lon is None
+            or prev_time is None
+            or raw_speed is None
+            or raw_speed <= 0
+            or (acc or 0.0) >= 100.0
+        ):
+            return
+        dt = (now - prev_time).total_seconds()
+        if not 30.0 <= dt <= 900.0:
+            return
+        dist = ha_distance(prev_lat, prev_lon, lat, lon)
+        if dist is None or dist < 200.0:
+            return
+        self.ratios.append(dist / dt / raw_speed)
+        del self.ratios[: -self.MAX_SAMPLES]
+        if len(self.ratios) >= self.MIN_SAMPLES:
+            med = median(self.ratios)
+            if med >= self.MS_MIN_MEDIAN:
+                self.factor = 3.6
+            elif med <= self.KMH_MAX_MEDIAN:
+                self.factor = 1.0
+            else:
+                self.factor = None
+
+
+@dataclass
 class PairState:
     entity_a_id: str
     entity_b_id: str
@@ -65,6 +127,14 @@ class PairState:
     # spans the true inter-fix interval. Transient — not persisted; reset on restart.
     last_fix_distance_m: float | None = None
     last_fix_time: datetime | None = None
+    # Speed/teleport-filter baseline: distance + time of the last point where the pair
+    # distance moved by MORE than the GPS noise budget. Timer ticks and sub-noise updates
+    # (a stationary device jittering, or the OTHER device of the pair reporting while this
+    # one is silent) never re-stamp it, so a sparse real fix is measured against the true
+    # time since the pair last actually moved, not the seconds since the last tick/update.
+    # Transient — not persisted; reset on restart and whenever a zone side is involved.
+    speed_base_distance_m: float | None = None
+    speed_base_time: datetime | None = None
     # Bucket of the last valid distance. Persisted so a cross-midnight _invalidate()
     # credits the correct zone even after distance_m may have been superseded.
     last_bucket: str | None = None
@@ -98,6 +168,8 @@ class PairState:
     # GPS attributes read directly from device tracker (via person source fallback for person entities).
     # Not persisted — ephemeral readings with no meaningful grace-window value.
     speed_a_kmh: float | None = None
+    speed_det_a: SpeedUnitDetector = field(default_factory=SpeedUnitDetector)
+    speed_det_b: SpeedUnitDetector = field(default_factory=SpeedUnitDetector)
     speed_b_kmh: float | None = None
     heading_a_deg: float | None = None
     heading_b_deg: float | None = None

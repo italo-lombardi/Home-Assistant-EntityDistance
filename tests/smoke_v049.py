@@ -24,7 +24,7 @@ LIVE-CONFIG CONSTRAINT:
     - debounce_s = 5 on the test_alice_test_bob entry → sleep 7s after each inject.
     - The pair is injected twice at the same close position (~11 m apart, within the
       proximity zone) so the coordinator has a prev_state and the altitude sensors
-      populate — mirrors smoke_v044's altitude setup.
+      populate — mirrors smoke_v043's altitude setup.
 
 Usage:
     python3 tests/smoke_v049.py

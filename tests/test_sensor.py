@@ -1000,7 +1000,21 @@ class TestLastSeenTogetherApartDuration:
         ps.last_proximity = True
         ps.last_seen_together = datetime.now().astimezone() - timedelta(seconds=120)
         sensor = _make_sensor(LastSeenTogetherSensor, ps)
+        sensor.coordinator.is_within_grace.return_value = True
         assert sensor.extra_state_attributes == {"apart_duration_s": 0.0}
+
+    def test_elapsed_after_grace_expired_even_if_last_proximity_true(self):
+        # K17: past the grace window the pair is no longer shown as together, so a
+        # stale last_proximity=True must not pin apart_duration_s at 0.0.
+        from custom_components.entity_distance.sensor import LastSeenTogetherSensor
+
+        ps = PairState(entity_a_id="person.alice", entity_b_id="person.bob")
+        ps.data_valid = False
+        ps.proximity = False
+        ps.last_proximity = True
+        ps.last_seen_together = datetime.now().astimezone() - timedelta(hours=3)
+        sensor = _make_sensor(LastSeenTogetherSensor, ps)  # is_within_grace -> False
+        assert sensor.extra_state_attributes["apart_duration_s"] >= 3 * 3600 - 1
 
     def test_elapsed_during_grace_when_last_proximity_false(self):
         # Grace window but last_proximity False → genuinely apart, gap reported.
@@ -1558,7 +1572,7 @@ class TestProximityTrackingStartedSensorExtra:
 
 
 class TestSettingsSensor:
-    def _make(self):
+    def _make(self, pair_key=None):
         from custom_components.entity_distance.sensor import SettingsSensor
 
         coordinator = MagicMock()
@@ -1585,6 +1599,7 @@ class TestSettingsSensor:
         sensor = SettingsSensor.__new__(SettingsSensor)
         sensor.coordinator = coordinator
         sensor._entry = entry
+        sensor._pair_key = pair_key
         sensor._attr_unique_id = "test_settings"
         sensor._attr_device_info = {}
         return sensor
@@ -1606,6 +1621,17 @@ class TestSettingsSensor:
         assert attrs["require_reliable"] is False
         # All 13 keys present.
         assert len(attrs) == 14
+        # Group-level sensor: no pair entity ids (cards use their absence to skip it).
+        assert "entity_a" not in attrs
+
+    def test_pair_instance_carries_entity_ids(self):
+        sensor = self._make(("person.alice", "person.bob"))
+        attrs = sensor.extra_state_attributes
+        assert attrs["entity_a"] == "person.alice"
+        assert attrs["entity_b"] == "person.bob"
+        assert attrs["proximity_zone"] == "very_near"
+        # The snapshot itself is not mutated.
+        assert "entity_a" not in sensor.coordinator.settings_snapshot
 
     def test_unavailable_when_coordinator_failed(self):
         sensor = self._make()

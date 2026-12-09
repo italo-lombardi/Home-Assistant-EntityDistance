@@ -33,6 +33,7 @@ from .const import (
 )
 from .coordinator import EntityDistanceCoordinator, calc_bucket
 from .models import PairState, _zone_match_value, friendly_name, pair_key
+from .object_ids import EnglishObjectIdMixin
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -201,7 +202,10 @@ async def async_setup_entry(
     async_add_entities(all_sensors)
 
 
-class EntityDistanceSensorBase(CoordinatorEntity[EntityDistanceCoordinator], SensorEntity):
+class EntityDistanceSensorBase(
+    EnglishObjectIdMixin, CoordinatorEntity[EntityDistanceCoordinator], SensorEntity
+):
+    _object_id_domain = "sensor"
     _attr_has_entity_name = True
 
     def __init__(
@@ -344,11 +348,15 @@ class LastSeenTogetherSensor(EntityDistanceSensorBase):
         ps = self._pair
         # Use the same proximity view the rest of the group uses: during the grace
         # window data_valid is False but the pair is still shown as proximate
-        # (last_proximity), so apart_duration must stay 0.0 then too — mirror the
-        # coordinator's _prox() so this attribute never disagrees with the state.
+        # (last_proximity), so apart_duration must stay 0.0 then too. Past grace the
+        # pair is no longer shown, so last_proximity must not pin the gap at 0.0 (K17).
         # ponytail: inline mirror of coordinator._prox (coordinator.py) — one line beats
         # exposing a shared helper; keep in sync if that definition changes.
-        prox = ps.proximity if ps.data_valid else ps.last_proximity
+        prox = (
+            ps.proximity
+            if ps.data_valid
+            else ps.last_proximity and self.coordinator.is_within_grace(ps, dt_util.now())
+        )
         if ps.last_seen_together is None or prox:
             return {"apart_duration_s": 0.0}
         apart_s = max(0.0, (dt_util.now() - ps.last_seen_together).total_seconds())
@@ -788,7 +796,10 @@ class AltitudeDeltaSensor(EntityDistanceSensorBase):
         return base
 
 
-class MinDistanceSensor(CoordinatorEntity[EntityDistanceCoordinator], SensorEntity):
+class MinDistanceSensor(
+    EnglishObjectIdMixin, CoordinatorEntity[EntityDistanceCoordinator], SensorEntity
+):
+    _object_id_domain = "sensor"
     """Minimum distance across all pairs in the group. Only shown for groups with 3+ entities."""
 
     _attr_has_entity_name = True
@@ -846,7 +857,10 @@ class MinDistanceSensor(CoordinatorEntity[EntityDistanceCoordinator], SensorEnti
         return {}
 
 
-class SettingsSensor(CoordinatorEntity[EntityDistanceCoordinator], SensorEntity):
+class SettingsSensor(
+    EnglishObjectIdMixin, CoordinatorEntity[EntityDistanceCoordinator], SensorEntity
+):
+    _object_id_domain = "sensor"
     """Diagnostic sensor exposing all proximity / filter settings.
 
     State is a concise summary: ``"<entry>/<exit>m · <debounce>s · zones
@@ -869,6 +883,7 @@ class SettingsSensor(CoordinatorEntity[EntityDistanceCoordinator], SensorEntity)
     ) -> None:
         super().__init__(coordinator)
         self._entry = entry
+        self._pair_key = pair_key_val
         if pair_key_val is None:
             self._attr_unique_id = f"{entry.entry_id}_settings"
         else:
@@ -891,4 +906,13 @@ class SettingsSensor(CoordinatorEntity[EntityDistanceCoordinator], SensorEntity)
 
     @property
     def extra_state_attributes(self) -> dict:
-        return self.coordinator.settings_snapshot
+        # Per-pair instances also carry the pair's entity ids. This sensor only goes
+        # unavailable when the coordinator fails, so the cards use it (not the distance
+        # sensor, which is unavailable past the grace window) to discover pairs.
+        if self._pair_key is None:
+            return self.coordinator.settings_snapshot
+        return {
+            **self.coordinator.settings_snapshot,
+            "entity_a": self._pair_key[0],
+            "entity_b": self._pair_key[1],
+        }

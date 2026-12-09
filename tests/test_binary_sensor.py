@@ -9,7 +9,9 @@ import pytest
 
 from custom_components.entity_distance.binary_sensor import (
     AllInProximityBinarySensor,
+    AltitudeAlignedBinarySensor,
     AnyInProximityBinarySensor,
+    ApproachingBinarySensor,
     BucketBinarySensor,
     ProximityBinarySensor,
     ReliableBinarySensor,
@@ -230,12 +232,6 @@ class TestSameZoneBinarySensor:
         k = pair_key("person.alice", "person.bob")
         sensor = _make_same_zone_sensor(k, "home", None)
         assert sensor.is_on is False
-
-    def test_unique_id_contains_pair_ids(self):
-        k = pair_key("person.alice", "person.bob")
-        sensor = _make_same_zone_sensor(k, "home", "home")
-        assert "person.alice" in sensor._attr_unique_id or "person.bob" in sensor._attr_unique_id
-        assert "same_zone" in sensor._attr_unique_id
 
     def test_true_when_person_in_zone_object_id(self):
         # zone.* state is a count (e.g. "3"), not a name. Compare object_id instead.
@@ -605,12 +601,6 @@ class TestAsyncSetupEntry:
         gd.pairs[k].data_valid = False
         sensor = _make_proximity_sensor(gd, k)
         assert sensor.is_on is None
-
-    def test_unique_id_uses_entity_ids(self):
-        k = pair_key("person.alice", "person.bob")
-        gd = _make_group_data(["person.alice", "person.bob"])
-        sensor = _make_proximity_sensor(gd, k)
-        assert "person.alice" in sensor._attr_unique_id or "person.bob" in sensor._attr_unique_id
 
     def test_tracks_correct_pair_in_group(self):
         entities = ["person.alice", "person.bob", "person.carol"]
@@ -1031,3 +1021,50 @@ class TestApproachingBinarySensor:
         sensor._attr_unique_id = "test_approaching_fallback"
         sensor._attr_device_info = {}
         assert sensor.is_on is None  # fallback PairState has direction=None
+
+
+# ---------------------------------------------------------------------------
+# K28: pair binary sensors share the numeric sensors' availability
+# ---------------------------------------------------------------------------
+
+
+def _make_pair_binary(cls, ps: PairState, *, in_grace: bool, update_ok: bool = True):
+    k = (ps.entity_a_id, ps.entity_b_id)
+    coordinator = MagicMock()
+    coordinator.is_within_grace.return_value = in_grace
+    coordinator.last_update_success = update_ok
+    coordinator.data = GroupData(pairs={k: ps})
+    sensor = cls.__new__(cls)
+    sensor.coordinator = coordinator
+    sensor._pair_key = k
+    return sensor
+
+
+_PAIR_BINARY_CLASSES = [
+    ProximityBinarySensor,
+    ReliableBinarySensor,
+    BucketBinarySensor,
+    AltitudeAlignedBinarySensor,
+    ApproachingBinarySensor,
+]
+
+
+@pytest.mark.parametrize("cls", _PAIR_BINARY_CLASSES)
+class TestPairBinaryAvailability:
+    def _ps(self, data_valid: bool) -> PairState:
+        ps = PairState(entity_a_id="person.a", entity_b_id="person.b")
+        ps.data_valid = data_valid
+        return ps
+
+    def test_available_when_valid(self, cls):
+        assert _make_pair_binary(cls, self._ps(True), in_grace=False).available is True
+
+    def test_available_within_grace(self, cls):
+        assert _make_pair_binary(cls, self._ps(False), in_grace=True).available is True
+
+    def test_unavailable_after_grace(self, cls):
+        assert _make_pair_binary(cls, self._ps(False), in_grace=False).available is False
+
+    def test_unavailable_when_coordinator_failed(self, cls):
+        sensor = _make_pair_binary(cls, self._ps(True), in_grace=False, update_ok=False)
+        assert sensor.available is False

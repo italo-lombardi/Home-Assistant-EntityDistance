@@ -68,7 +68,7 @@ async def _async_purge_orphaned_storage(hass: HomeAssistant) -> None:
         return [
             p
             for p in storage_dir.iterdir()
-            if p.name.startswith(prefix) and p.name[len(prefix) :] not in known_ids
+            if p.name.startswith(prefix) and p.name[len(prefix) :].split(".")[0] not in known_ids
         ]
 
     orphans = await hass.async_add_executor_job(_scan)
@@ -100,7 +100,6 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     "entity_distance: cannot migrate entry %s — no entity data found",
                     entry.entry_id,
                 )
-                hass.config_entries.async_update_entry(entry, version=2, minor_version=1)
                 return False
 
         entities = new_data[CONF_ENTITIES]
@@ -109,7 +108,6 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "entity_distance: cannot migrate entry %s — fewer than 2 entities",
                 entry.entry_id,
             )
-            hass.config_entries.async_update_entry(entry, version=2, minor_version=1)
             return False
 
         k = pair_key(entities[0], entities[1])
@@ -126,7 +124,17 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             return {"new_unique_id": f"{entry_id_prefix}{pair_prefix}{suffix}"}
 
         await er.async_migrate_entries(hass, entry.entry_id, _migrate_unique_id)
-        hass.config_entries.async_update_entry(entry, data=new_data, version=2, minor_version=1)
+        # K32: v0.1.x entries carry an old-format unique_id the config flow's duplicate check
+        # never matches. Rewrite it, unless another entry already owns it (HA rejects dupes).
+        uid = f"{DOMAIN}_{'__'.join(sorted(entities))}"
+        taken = any(e.unique_id == uid for e in hass.config_entries.async_entries(DOMAIN))
+        hass.config_entries.async_update_entry(
+            entry,
+            data=new_data,
+            version=2,
+            minor_version=1,
+            **({} if taken else {"unique_id": uid}),
+        )
         _LOGGER.info(
             "entity_distance: migrated entry %s from VERSION 1 to VERSION 2",
             entry.entry_id,
@@ -208,7 +216,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.async_on_unload(entry.add_update_listener(_async_update_options))
 
-    await _async_install_card(hass)
+    # The card is optional UI: a failure here must not fail the entry, which would leave the
+    # already-forwarded platforms and coordinator running with the entry in setup-error.
+    try:
+        await _async_install_card(hass)
+    except Exception:  # noqa: BLE001
+        _LOGGER.warning("entity_distance: card installation failed", exc_info=True)
 
     return True
 

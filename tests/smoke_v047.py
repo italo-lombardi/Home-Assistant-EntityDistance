@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke tests for Entity Distance v0.4.7 — N=2 direction hysteresis.
+"""Smoke tests for Entity Distance v0.4.6 — N=2 direction hysteresis.
 
 Fix verified: single indoor GPS oscillation tick must NOT flip direction to
 approaching. Only two consecutive GPS fixes showing the same direction should
@@ -95,7 +95,7 @@ def test_sensors_available():
 def test_single_oscillating_tick_suppressed():
     """Indoor GPS drift: single tick where distance shrinks must NOT fire approaching.
 
-    Scenario mirrors Dercy at home all day with GPS acc=40m oscillating ±45m.
+    Scenario mirrors a user at home all day with GPS acc=40m oscillating ±45m.
     Alice and Bob both stationary. One GPS update shows distance shrinking 50m.
     With N=2 hysteresis, this single tick stays stationary.
     """
@@ -226,7 +226,7 @@ def summary():
 
 
 if __name__ == "__main__":
-    print("\nEntity Distance v0.4.7 Smoke Tests — N=2 direction hysteresis")
+    print("\nEntity Distance v0.4.6 Smoke Tests — N=2 direction hysteresis")
     print(f"HA: {HA}  slug: {SLUG}\n")
 
     test_sensors_available()

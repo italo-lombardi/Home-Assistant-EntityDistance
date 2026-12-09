@@ -19,16 +19,21 @@ code; NOT a config-entry reload). This script is therefore two-phase:
   "restart HA now" instruction and SKIP. Returns immediately — NO sleep, so the
   debounce timer is still pending when the stop begins.
 
-  Phase CHECK (SMOKE_PHASE=check, run AFTER HA is back up): GET /api/error_log
-  and assert 'Executor shutdown has been called' is ABSENT. The arming
-  timestamp is passed back via SMOKE_SINCE (epoch seconds) so stale pre-fix log
-  lines from older boots are ignored.
+  Phase CHECK (SMOKE_PHASE=check, run AFTER HA is back up): assert 'Executor
+  shutdown has been called' is ABSENT from the logs. The crash happens while the
+  OLD process shuts down, and on restart HA rotates that boot's log to
+  home-assistant.log.1, so GET /api/error_log (new boot only) cannot see it.
+  Pass the rotated file(s) in SMOKE_LOG_FILES (comma-separated paths, e.g.
+  config/home-assistant.log.1). Without it the check only covers the new boot's
+  log and is reported as SKIP (inconclusive), never PASS. SMOKE_SINCE (epoch
+  seconds) is informational only: it is printed, not used to filter lines.
 
 Usage:
     # 1. Arm + restart (opt-in auto restart):
     SMOKE_RESTART=1 python3 tests/smoke_v052.py
     # ...prints SMOKE_SINCE=<epoch>. Wait for HA to come back, then:
-    SMOKE_PHASE=check SMOKE_SINCE=<epoch> python3 tests/smoke_v052.py
+    SMOKE_PHASE=check SMOKE_SINCE=<epoch> SMOKE_LOG_FILES=<config>/home-assistant.log.1 \\
+        python3 tests/smoke_v052.py
 
     # Or arm, restart HA yourself, then check:
     python3 tests/smoke_v052.py            # arms, prints manual instruction + SMOKE_SINCE
@@ -119,37 +124,53 @@ def phase_arm() -> int:
     return since
 
 
-def phase_check() -> bool:
-    section("CHECK: error log must not contain the executor-shutdown crash")
+def phase_check() -> bool | None:
+    """True = PASS, False = FAIL, None = inconclusive (old boot's log not supplied)."""
+    section("CHECK: logs must not contain the executor-shutdown crash")
     since = int(os.environ.get("SMOKE_SINCE", "0"))
+    files = [p for p in os.environ.get("SMOKE_LOG_FILES", "").split(",") if p]
+    logs = {}
     try:
-        log = api("/error_log", raw=True)
+        logs["/api/error_log"] = api("/error_log", raw=True)
     except Exception as e:  # noqa: BLE001
         print(f"  {FAIL}  could not fetch /api/error_log: {e}")
         return False
+    for path in files:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                logs[path] = fh.read()
+        except OSError as e:
+            print(f"  {FAIL}  could not read {path}: {e}")
+            return False
 
-    # The error log is plain text without reliable per-line timestamps across
-    # all HA versions; scope by substring presence. SMOKE_SINCE is informational
-    # (the arming boot) — a fresh post-fix boot's log should simply lack the
-    # marker entirely.
-    hits = [ln for ln in log.splitlines() if CRASH_MARKER in ln]
-    ok = not hits
-    mark = PASS if ok else FAIL
-    print(
-        f"  {mark}  '{CRASH_MARKER}' absent from error log"
-        + (f"  [since≈{since}]" if since else "")
-    )
+    hits = [
+        f"{src}: {ln}"
+        for src, text in logs.items()
+        for ln in text.splitlines()
+        if CRASH_MARKER in ln
+    ]
     if hits:
-        print("  offending lines:")
+        print(f"  {FAIL}  '{CRASH_MARKER}' found")
         for ln in hits[:6]:
             print(f"    {ln}")
-    return ok
+        return False
+    if not files:
+        print(
+            f"  {SKIP}  no SMOKE_LOG_FILES: the old boot's rotated log was not checked, "
+            "so absence in /api/error_log proves nothing"
+        )
+        return None
+    print(
+        f"  {PASS}  '{CRASH_MARKER}' absent from {', '.join(logs)}"
+        + (f"  [armed at {since}]" if since else "")
+    )
+    return True
 
 
 def main() -> int:
     phase = os.environ.get("SMOKE_PHASE", "arm")
     if phase == "check":
-        return 0 if phase_check() else 1
+        return 1 if phase_check() is False else 0
     phase_arm()
     # Arming phase has no pass/fail of its own — it sets up the CHECK run.
     return 0

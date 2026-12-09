@@ -8,6 +8,11 @@ const { classes, helpers } = await captureCard("entity-distance-pair-card.js", [
   "_formatMinutes",
   "_formatTs",
   "_slug",
+  "_getPairs",
+  "_pairEntities",
+  "_pairLabel",
+  "_val",
+  "_num",
   "_zoneColor",
   "_dirIcon",
   "_dirColor",
@@ -17,6 +22,11 @@ const {
   _formatMinutes,
   _formatTs,
   _slug,
+  _getPairs,
+  _pairEntities,
+  _pairLabel,
+  _val,
+  _num,
   _zoneColor,
   _dirIcon,
   _dirColor,
@@ -57,9 +67,76 @@ test("_formatTs: rounds, junk -> em dash", () => {
 });
 
 test("_slug: prefix/suffix guard", () => {
-  assert.equal(_slug("sensor.a_b_distance"), "a_b");
+  assert.equal(_slug("sensor.a_b_settings"), "a_b");
+  assert.equal(_slug("sensor.a_b_distance"), null);
   assert.equal(_slug("sensor.a_b"), null);
   assert.equal(_slug("light.x"), null);
+});
+
+// Pair discovery goes through the per-pair Settings sensor (K51): it keeps
+// entity_a/entity_b when the pair's distance sensor is unavailable.
+const settings = (slug, a, b) => ({
+  [`sensor.${slug}_settings`]: {
+    entity_id: `sensor.${slug}_settings`,
+    state: "proximity ≤ 200m",
+    attributes: a ? { entity_a: a, entity_b: b } : {},
+  },
+});
+const unavailableDistance = (slug) => ({
+  [`sensor.${slug}_distance`]: {
+    entity_id: `sensor.${slug}_distance`,
+    state: "unavailable",
+    attributes: { friendly_name: "Alice & Bob Distance" }, // no entity_a/entity_b
+  },
+});
+
+test("_getPairs: discovered via Settings sensor even when distance is unavailable", () => {
+  const states = {
+    ...settings("alice_bob", "person.alice", "person.bob"),
+    ...unavailableDistance("alice_bob"),
+    ...settings("entity_distance_alice_bob_carol"), // group-level settings: no entity_a
+  };
+  assert.deepEqual(_getPairs({ states }).map((p) => p.slug), ["alice_bob"]);
+});
+
+test("_pairEntities: reads entity ids from the Settings sensor", () => {
+  const states = settings("alice_bob", "person.alice", "person.bob");
+  const found = _pairEntities({ states }, "alice_bob");
+  assert.equal(found.entityA, "person.alice");
+  assert.equal(found.entityB, "person.bob");
+  const missing = _pairEntities({ states }, "missing");
+  assert.equal(missing.entityA, undefined);
+  assert.equal(missing.entityB, undefined);
+});
+
+test("_pairLabel: strips the integration prefix/suffix from the friendly name", () => {
+  const dist = (friendly_name) => ({
+    states: { "sensor.a_b_distance": { state: "5", attributes: { friendly_name } } },
+  });
+  assert.equal(_pairLabel(dist("Alice & Bob Distance"), "a_b"), "Alice & Bob");
+  assert.equal(_pairLabel(dist("Entity Distance — Alice — Bob — Distance"), "a_b"), "Alice & Bob");
+  // No distance sensor (or no friendly name): title-cased slug.
+  assert.equal(_pairLabel({ states: {} }, "alice_bob"), "Alice Bob");
+});
+
+test("_val/_num: unknown, unavailable and missing sensors read as null; junk is not a number", () => {
+  const sensor = (state) => ({ state, attributes: {} });
+  const hass = {
+    states: {
+      "sensor.p_distance": sensor("12.5"),
+      "sensor.p_direction": sensor("approaching"),
+      "sensor.p_eta": sensor("unknown"),
+      "sensor.p_speed": sensor("unavailable"),
+    },
+  };
+  assert.equal(_val(hass, "p", "direction"), "approaching");
+  assert.equal(_val(hass, "p", "eta"), null);
+  assert.equal(_val(hass, "p", "speed"), null);
+  assert.equal(_val(hass, "p", "missing"), null);
+  assert.equal(_val(hass, "p", "missing", "x"), "x");
+  assert.equal(_num(hass, "p", "distance"), 12.5);
+  assert.equal(_num(hass, "p", "direction"), null); // non-numeric state
+  assert.equal(_num(hass, "p", "eta"), null);
 });
 
 test("_zoneColor: all buckets + null fallback", () => {
@@ -76,4 +153,73 @@ test("_dirIcon/_dirColor", () => {
   assert.equal(_dirIcon("stationary"), "•");
   assert.equal(_dirIcon("x"), "?");
   assert.match(_dirColor("approaching"), /edc-approach/);
+});
+
+// ── diagnostics A/B column mapping (K53) ─────────────────────────────────────
+
+function diagSplit(states, prefix, entities) {
+  const Card = classes["entity-distance-pair-card"];
+  const card = new Card();
+  card.hass = {
+    states: {
+      "sensor.p_settings": { state: "x", attributes: entities },
+      ...states,
+    },
+  };
+  return card._diagSplit("p", prefix, "m", false);
+}
+
+const acc = (id, owner, value) => ({
+  [`sensor.p_${id}`]: {
+    state: value,
+    attributes: { friendly_name: `Alice & Bob GPS Accuracy (${owner})` },
+  },
+});
+
+test("_diagSplit: names with accents/punctuation map to the right column (K53)", () => {
+  const entities = { entity_a: "person.zoe", entity_b: "person.jean_luc" };
+  const names = {
+    "person.zoe": { state: "home", attributes: { friendly_name: "Zoë" } },
+    "person.jean_luc": { state: "home", attributes: { friendly_name: "Jean-Luc" } },
+  };
+  // Registered in B-then-A order: creation-order fallback would swap the columns.
+  const states = {
+    ...names,
+    ...acc("gps_accuracy_jean_luc", "Jean-Luc", "20"),
+    ...acc("gps_accuracy_zoe", "Zoë", "5"),
+  };
+  const out = diagSplit(states, "gps_accuracy_", entities);
+  assert.equal(out.a.val, "5.0 m"); // Zoë = entity_a
+  assert.equal(out.b.val, "20.0 m"); // Jean-Luc = entity_b
+});
+
+test("_diagSplit: falls back to creation order when names do not match", () => {
+  const entities = { entity_a: "person.a", entity_b: "person.b" };
+  const states = {
+    ...acc("gps_accuracy_x", "Renamed X", "1"),
+    ...acc("gps_accuracy_y", "Renamed Y", "2"),
+  };
+  const out = diagSplit(states, "gps_accuracy_", entities);
+  assert.equal(out.a.val, "1.0 m");
+  assert.equal(out.b.val, "2.0 m");
+});
+
+test("_diagSplit: single sensor, no pair entities", () => {
+  const out = diagSplit(acc("gps_accuracy_x", "X", "3"), "gps_accuracy_", {});
+  assert.equal(out.a.val, "3.0 m");
+  assert.equal(out.b, null);
+  assert.equal(diagSplit({}, "gps_accuracy_", {}).a, null);
+});
+
+// ── editor shows the real default for absent keys (K54) ──────────────────────
+
+test("pair editor: absent default-on key renders checked, default-off unchecked", () => {
+  const Editor = classes["entity-distance-pair-card-editor"];
+  const ed = new Editor();
+  ed.setConfig({ slug: "a_b" }); // minimal YAML: no show_* keys
+  assert.match(ed._checkRow("show_entity_states", "L").__html, /\.checked=true/);
+  assert.match(ed._checkRow("show_altitude", "L").__html, /\.checked=false/);
+  ed.setConfig({ slug: "a_b", show_entity_states: false, show_altitude: true });
+  assert.match(ed._checkRow("show_entity_states", "L").__html, /\.checked=false/);
+  assert.match(ed._checkRow("show_altitude", "L").__html, /\.checked=true/);
 });

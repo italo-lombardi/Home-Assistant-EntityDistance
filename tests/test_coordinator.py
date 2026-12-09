@@ -1009,8 +1009,10 @@ class TestCalcPairTimingEdges:
         ps = coordinator._pair_states[k]
 
         now = datetime.now().astimezone()
+        ps.speed_base_distance_m = 0.0
+        ps.speed_base_time = now - timedelta(seconds=2)  # < 5s window
         ps.prev_distance_m = 0.0
-        ps.prev_calc_time = now - timedelta(seconds=2)  # < 5s window
+        ps.prev_calc_time = now - timedelta(seconds=2)
 
         state_a = make_state("person.alice", 51.5, -0.1)
         state_b = make_state("person.bob", 51.6, -0.2)
@@ -1829,6 +1831,36 @@ class TestCoordinatorLifecycle:
         assert coord._unloaded is False
         coord.async_unload()  # exercises the stop-unsub remover
 
+    async def test_stop_event_cancels_pending_debounce_end_to_end(self, hass):
+        # Real Debouncer + real bus event (no mocks of the shutdown wiring): a state
+        # change leaves a debounce pending, HA stop is fired, and when the timer
+        # would have elapsed neither recalculate nor Store.async_save may run.
+        from unittest.mock import AsyncMock
+
+        from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+        from homeassistant.util import dt as dt_util
+        from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+        coord = self._make_coord(hass)
+        coord._debounce_s = 5.0
+        await coord.async_setup()
+        coord._store.async_save = AsyncMock()
+        with patch.object(coord, "async_recalculate", new=AsyncMock()) as recalc:
+            # setup bound the original function into the Debouncer: rebind to the mock
+            coord._debouncer.function = recalc
+            hass.states.async_set("person.alice", "home", {"latitude": 1.0, "longitude": 1.0})
+            await hass.async_block_till_done()
+
+            hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+            await hass.async_block_till_done()
+            async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=60))
+            await hass.async_block_till_done()
+
+            recalc.assert_not_called()
+        coord._store.async_save.assert_not_called()
+        assert coord._unloaded is True
+        coord.async_unload()  # drop the 1-minute tick timer (STOP does not unsubscribe it)
+
     async def test_save_state_skips_when_unloaded(self, hass):
         # _unloaded is load-bearing: it blocks the save across the whole stop
         # sequence, including not_running/stopped where is_stopping is False.
@@ -2192,11 +2224,28 @@ class TestCoordinatorLoadState:
         assert coord._pair_states[k].proximity is True
         assert coord._pair_states[k].proximity_since is not None
 
-    async def test_corrupt_data_does_not_raise(self):
-        coord, _ = self._make_coord_with_store(
-            {"person.alice__person.bob": {"proximity_duration_s": "not-a-float"}}
+    async def test_corrupt_data_resets_pair_to_clean_state(self):
+        # Fields restored BEFORE the corrupt one (today counters, last_seen) and a valid
+        # proximity_since must not survive: the handler swaps in a fresh PairState.
+        from homeassistant.util import dt as dt_util
+
+        coord, k = self._make_coord_with_store(
+            {
+                "person.alice__person.bob": {
+                    "today_reset_date": dt_util.now().date().isoformat(),
+                    "today_proximity_seconds": 99.0,
+                    "last_seen_together": "2025-01-01T00:00:00+00:00",
+                    "proximity_duration_s": "not-a-float",
+                    "proximity_since": "2025-01-01T00:00:00+00:00",
+                }
+            }
         )
-        await coord._async_load_state()  # should catch exception silently
+        await coord._async_load_state()
+        ps = coord._pair_states[k]
+        assert ps.proximity_duration_s == 0.0
+        assert ps.proximity is False
+        assert ps.proximity_since is None
+        assert ps == PairState(entity_a_id=k[0], entity_b_id=k[1])
 
     async def test_restores_last_known_display_values(self):
         # Persisted distance/direction/etc. are restored into the display grace
@@ -3336,7 +3385,13 @@ class TestCalcPairGpsAttributes:
     """Integration tests for speed/heading/vacc in _calc_pair + person source fallback."""
 
     def _run(
-        self, attrs_a, attrs_b, entity_a="device_tracker.alice", entity_b="device_tracker.bob"
+        self,
+        attrs_a,
+        attrs_b,
+        entity_a="device_tracker.alice",
+        entity_b="device_tracker.bob",
+        companion=True,
+        learned_factor=None,
     ):
         from unittest.mock import patch
 
@@ -3347,21 +3402,44 @@ class TestCalcPairGpsAttributes:
         coordinator = _make_calc_pair_coordinator(entities=[entity_a, entity_b])
         k = pair_key(entity_a, entity_b)
         ps = coordinator._pair_states[k]
+        ps.speed_det_a.factor = ps.speed_det_b.factor = learned_factor
 
         state_a = State(entity_a, "home", {**{"latitude": 51.5, "longitude": -0.1}, **attrs_a})
         state_b = State(entity_b, "home", {**{"latitude": 51.6, "longitude": -0.2}, **attrs_b})
         coordinator.hass.states.get.side_effect = lambda eid: (
             state_a if eid == entity_a else state_b
         )
-        with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=500.0):
+        with (
+            patch("custom_components.entity_distance.coordinator.ha_distance", return_value=500.0),
+            patch.object(coordinator, "_is_companion", return_value=companion),
+        ):
             return coordinator._calc_pair(
                 ps, entity_a, entity_b, datetime.now().astimezone(), set()
             )
 
-    def test_speed_populated(self):
-        ps = self._run({"speed": 50.0}, {"speed": 30.0})
+    def test_speed_companion_converted_from_ms(self):
+        """Companion `speed` is m/s -> km/h (x3.6)."""
+        ps = self._run({"speed": 10.0}, {"speed": 5.0})
+        assert ps.speed_a_kmh == pytest.approx(36.0)
+        assert ps.speed_b_kmh == pytest.approx(18.0)
+
+    def test_speed_unknown_source_unit_not_learned_yet(self):
+        """Non-Companion source with no learned unit -> speed unknown, not a wrong number."""
+        ps = self._run({"speed": 50.0}, {"speed": 30.0}, companion=False)
+        assert ps.speed_a_kmh is None
+        assert ps.speed_b_kmh is None
+
+    def test_speed_learned_factor_applied(self):
+        """Non-Companion source with a learned unit uses the detector factor."""
+        ps = self._run({"speed": 50.0}, {"speed": 30.0}, companion=False, learned_factor=1.0)
         assert ps.speed_a_kmh == pytest.approx(50.0)
         assert ps.speed_b_kmh == pytest.approx(30.0)
+
+    def test_speed_over_cap_dropped(self):
+        """Converted speed above MAX_TRACKER_SPEED_KMH is garbage -> None."""
+        ps = self._run({"speed": 500.0}, {"speed": 1.0})
+        assert ps.speed_a_kmh is None
+        assert ps.speed_b_kmh == pytest.approx(3.6)
 
     def test_heading_populated(self):
         ps = self._run({"course": 270.0}, {"course": 90.0})
@@ -3431,8 +3509,8 @@ class TestCalcPairGpsAttributes:
         assert ps.altitude_a_m == pytest.approx(42.0)
         assert ps.altitude_b_m == pytest.approx(50.0)
         assert ps.altitude_delta_m == pytest.approx(8.0)
-        assert ps.speed_a_kmh == pytest.approx(5.0)
-        assert ps.speed_b_kmh == pytest.approx(0.0)
+        assert ps.speed_a_kmh is None  # unit not learned for a non-Companion tracker
+        assert ps.speed_b_kmh is None
 
 
 class TestCalcPairVerticalAccuracyFilter:
@@ -3759,6 +3837,8 @@ class TestDirectionHysteresis:
         ps = coordinator._pair_states[k]
 
         now = datetime.now().astimezone()
+        ps.speed_base_distance_m = 100.0
+        ps.speed_base_time = now - timedelta(seconds=10)
         ps.prev_distance_m = 100.0
         ps.accuracy_a = 30.0
         ps.accuracy_b = 30.0
@@ -3931,6 +4011,116 @@ class TestDirectionFixBaselineAndConfidentMove:
         assert result.direction_candidate_count == 0
         assert result.last_fix_distance_m is None
         assert result.last_fix_time is None
+
+    def test_invalidate_after_grace_expired_resets_baseline(self):
+        """K13: once the display grace window has expired, _invalidate drops the direction
+        baseline + streak (distance_m is kept for display) so the first fix after a long
+        outage is not measured against a baseline hours old."""
+        from homeassistant.const import STATE_UNAVAILABLE
+        from homeassistant.core import State
+
+        coordinator = self._coord()
+        k = pair_key("person.alice", "person.bob")
+        ps = coordinator._pair_states[k]
+        now = datetime.now().astimezone()
+        ps.distance_m = 460.0
+        ps.last_fix_distance_m = 460.0
+        ps.last_fix_time = now - timedelta(hours=3)
+        ps.direction_candidate = "approaching"
+        ps.direction_candidate_count = 1
+        ps.stale_since = now - timedelta(seconds=2 * coordinator._grace_window_s)
+
+        state_a = State("person.alice", STATE_UNAVAILABLE)
+        state_b = State("person.bob", "not_home")
+        coordinator.hass.states.get.side_effect = lambda eid: (
+            state_a if eid == "person.alice" else state_b
+        )
+        result = coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
+
+        assert result.distance_m == 460.0  # still there for the (expired) display
+        assert result.direction_candidate is None
+        assert result.direction_candidate_count == 0
+        assert result.last_fix_distance_m is None
+        assert result.last_fix_time is None
+
+    def test_invalidate_rolls_today_counters_at_midnight(self):
+        """ED-B4: a pair that is invalid (not in proximity) across midnight must not keep
+        showing yesterday's Today counters until its entity recovers."""
+        from homeassistant.const import STATE_UNAVAILABLE
+        from homeassistant.core import State
+
+        coordinator = self._coord()
+        k = pair_key("person.alice", "person.bob")
+        ps = coordinator._pair_states[k]
+        now = datetime.now().astimezone()
+        ps.today_reset_date = (now - timedelta(days=1)).date()
+        ps.today_proximity_seconds = 120.0
+        ps.today_zone_seconds = {"far": 300.0}
+
+        state_a = State("person.alice", STATE_UNAVAILABLE)
+        state_b = State("person.bob", "not_home")
+        coordinator.hass.states.get.side_effect = lambda eid: (
+            state_a if eid == "person.alice" else state_b
+        )
+        result = coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
+
+        assert result.data_valid is False
+        assert result.today_reset_date == now.date()
+        assert result.today_proximity_seconds == 0.0
+        assert result.today_zone_seconds == {}
+
+    def test_invalidate_same_day_keeps_today_counters(self):
+        from homeassistant.const import STATE_UNAVAILABLE
+        from homeassistant.core import State
+
+        coordinator = self._coord()
+        k = pair_key("person.alice", "person.bob")
+        ps = coordinator._pair_states[k]
+        now = datetime.now().astimezone()
+        ps.today_reset_date = now.date()
+        ps.today_zone_seconds = {"far": 300.0}
+
+        state_a = State("person.alice", STATE_UNAVAILABLE)
+        state_b = State("person.bob", "not_home")
+        coordinator.hass.states.get.side_effect = lambda eid: (
+            state_a if eid == "person.alice" else state_b
+        )
+        result = coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
+
+        assert result.today_zone_seconds == {"far": 300.0}
+
+    def _entry_tick(self, was_close: bool):
+        """One valid tick 60s after a baseline tick, ending inside the entry threshold."""
+        from unittest.mock import patch
+
+        from tests.conftest import make_state
+
+        coordinator = self._coord()
+        k = pair_key("person.alice", "person.bob")
+        ps = coordinator._pair_states[k]
+        now = datetime.now().astimezone()
+        ps.today_reset_date = now.date()
+        ps.prev_calc_time = now - timedelta(seconds=60)
+        ps.prev_distance_m = 55.0 if was_close else 1100.0
+        ps.proximity = was_close
+        ps.proximity_since = (now - timedelta(seconds=60)) if was_close else None
+        coordinator.hass.states.get.side_effect = lambda eid: make_state(
+            eid, 51.5, -0.1, accuracy=20.0
+        )
+        with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=55.0):
+            return coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
+
+    def test_entry_tick_interval_is_not_proximity_time_and_uses_previous_bucket(self):
+        """ED-B5: the 60 s before the pair got close were spent far apart, not together."""
+        result = self._entry_tick(was_close=False)
+        assert result.proximity is True
+        assert result.today_proximity_seconds == 0.0
+        assert result.today_zone_seconds == {"mid": 60.0}
+
+    def test_tick_while_already_close_still_counts_as_proximity_time(self):
+        result = self._entry_tick(was_close=True)
+        assert result.today_proximity_seconds == 60.0
+        assert result.today_zone_seconds == {"very_near": 60.0}
 
     def test_zero_interval_fix_holds_direction(self):
         """F5: a real-fix interval below DIRECTION_MIN_INTERVAL_S (here delta_s==0) computes

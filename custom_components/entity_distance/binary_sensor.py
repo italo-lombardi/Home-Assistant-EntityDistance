@@ -18,6 +18,7 @@ from homeassistant.util import dt as dt_util
 from .const import BUCKETS, DIRECTION_APPROACHING, DOMAIN
 from .coordinator import EntityDistanceCoordinator, calc_bucket
 from .models import PairState, _zone_match_value, friendly_name, pair_key
+from .object_ids import EnglishObjectIdMixin
 from .sensor import _pair_device_info
 
 _LOGGER = logging.getLogger(__name__)
@@ -31,6 +32,14 @@ def _show(coordinator: EntityDistanceCoordinator, ps: PairState) -> bool:
     last on/off instead of flapping to unknown).
     """
     return ps.data_valid or coordinator.is_within_grace(ps, dt_util.now())
+
+
+class _PairAvailabilityMixin:
+    """Same availability as the numeric pair sensors: unavailable once grace expires (K28)."""
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.last_update_success and _show(self.coordinator, self._pair)
 
 
 async def async_setup_entry(
@@ -94,7 +103,13 @@ async def async_setup_entry(
     async_add_entities(sensors)
 
 
-class ProximityBinarySensor(CoordinatorEntity[EntityDistanceCoordinator], BinarySensorEntity):
+class ProximityBinarySensor(
+    _PairAvailabilityMixin,
+    EnglishObjectIdMixin,
+    CoordinatorEntity[EntityDistanceCoordinator],
+    BinarySensorEntity,
+):
+    _object_id_domain = "binary_sensor"
     _attr_has_entity_name = True
     _attr_device_class = BinarySensorDeviceClass.PRESENCE
     _attr_translation_key = "proximity"
@@ -137,7 +152,10 @@ class ProximityBinarySensor(CoordinatorEntity[EntityDistanceCoordinator], Binary
         return {"hold_active": self.coordinator._resync_holding.get(self._pair_key, False)}
 
 
-class SameZoneBinarySensor(CoordinatorEntity[EntityDistanceCoordinator], BinarySensorEntity):
+class SameZoneBinarySensor(
+    EnglishObjectIdMixin, CoordinatorEntity[EntityDistanceCoordinator], BinarySensorEntity
+):
+    _object_id_domain = "binary_sensor"
     _attr_has_entity_name = True
     _attr_translation_key = "same_zone"
 
@@ -178,7 +196,13 @@ class SameZoneBinarySensor(CoordinatorEntity[EntityDistanceCoordinator], BinaryS
         return zone_a == zone_b
 
 
-class BucketBinarySensor(CoordinatorEntity[EntityDistanceCoordinator], BinarySensorEntity):
+class BucketBinarySensor(
+    _PairAvailabilityMixin,
+    EnglishObjectIdMixin,
+    CoordinatorEntity[EntityDistanceCoordinator],
+    BinarySensorEntity,
+):
+    _object_id_domain = "binary_sensor"
     """On while the pair's current distance falls in a specific bucket."""
 
     _attr_has_entity_name = True
@@ -215,7 +239,10 @@ class BucketBinarySensor(CoordinatorEntity[EntityDistanceCoordinator], BinarySen
         return current == self._bucket
 
 
-class AnyInProximityBinarySensor(CoordinatorEntity[EntityDistanceCoordinator], BinarySensorEntity):
+class AnyInProximityBinarySensor(
+    EnglishObjectIdMixin, CoordinatorEntity[EntityDistanceCoordinator], BinarySensorEntity
+):
+    _object_id_domain = "binary_sensor"
     _attr_has_entity_name = True
     _attr_device_class = BinarySensorDeviceClass.PRESENCE
     _attr_translation_key = "any_in_proximity"
@@ -239,7 +266,10 @@ class AnyInProximityBinarySensor(CoordinatorEntity[EntityDistanceCoordinator], B
         return self.coordinator.data.any_in_proximity
 
 
-class AllInProximityBinarySensor(CoordinatorEntity[EntityDistanceCoordinator], BinarySensorEntity):
+class AllInProximityBinarySensor(
+    EnglishObjectIdMixin, CoordinatorEntity[EntityDistanceCoordinator], BinarySensorEntity
+):
+    _object_id_domain = "binary_sensor"
     _attr_has_entity_name = True
     _attr_device_class = BinarySensorDeviceClass.PRESENCE
     _attr_translation_key = "all_in_proximity"
@@ -263,7 +293,13 @@ class AllInProximityBinarySensor(CoordinatorEntity[EntityDistanceCoordinator], B
         return self.coordinator.data.all_in_proximity
 
 
-class ReliableBinarySensor(CoordinatorEntity[EntityDistanceCoordinator], BinarySensorEntity):
+class ReliableBinarySensor(
+    _PairAvailabilityMixin,
+    EnglishObjectIdMixin,
+    CoordinatorEntity[EntityDistanceCoordinator],
+    BinarySensorEntity,
+):
+    _object_id_domain = "binary_sensor"
     """On while both sides of the pair have ≥ min_updates_reliable fresh GPS fixes
     in the rolling window. Surfaces the same signal that used to ride along as the
     `reliable: bool` field in the (now-removed) bus-event payload, so automations
@@ -300,7 +336,13 @@ class ReliableBinarySensor(CoordinatorEntity[EntityDistanceCoordinator], BinaryS
         return self.coordinator.is_reliable(ps)
 
 
-class AltitudeAlignedBinarySensor(CoordinatorEntity[EntityDistanceCoordinator], BinarySensorEntity):
+class AltitudeAlignedBinarySensor(
+    _PairAvailabilityMixin,
+    EnglishObjectIdMixin,
+    CoordinatorEntity[EntityDistanceCoordinator],
+    BinarySensorEntity,
+):
+    _object_id_domain = "binary_sensor"
     """On when both entities are at the same altitude (within threshold)."""
 
     _attr_has_entity_name = True
@@ -342,7 +384,13 @@ class AltitudeAlignedBinarySensor(CoordinatorEntity[EntityDistanceCoordinator], 
         return {"threshold_m": self.coordinator.altitude_aligned_threshold_m}
 
 
-class ApproachingBinarySensor(CoordinatorEntity[EntityDistanceCoordinator], BinarySensorEntity):
+class ApproachingBinarySensor(
+    _PairAvailabilityMixin,
+    EnglishObjectIdMixin,
+    CoordinatorEntity[EntityDistanceCoordinator],
+    BinarySensorEntity,
+):
+    _object_id_domain = "binary_sensor"
     """On while the pair is actively approaching each other."""
 
     _attr_has_entity_name = True

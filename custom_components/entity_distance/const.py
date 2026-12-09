@@ -88,3 +88,6 @@ MIN_ALTITUDE_ALIGNED_THRESHOLD_M = 0.0
 MAX_ALTITUDE_ALIGNED_THRESHOLD_M = 100.0
 CONF_MAX_VERTICAL_ACCURACY_M = "max_vertical_accuracy_m"
 DEFAULT_MAX_VERTICAL_ACCURACY_M = 0.0  # 0 = disabled (mirrors max_accuracy_m)
+
+# Upper bound on a converted tracker speed (km/h); anything above is treated as garbage.
+MAX_TRACKER_SPEED_KMH = 1000.0

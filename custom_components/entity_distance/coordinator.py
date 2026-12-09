@@ -11,6 +11,7 @@ from homeassistant.const import (
     STATE_UNKNOWN,
 )
 from homeassistant.core import HomeAssistant, State, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.event import (
     async_track_state_change_event,
@@ -68,11 +69,12 @@ from .const import (
     DIRECTION_MIN_INTERVAL_S,
     DIRECTION_STATIONARY,
     DOMAIN,
+    MAX_TRACKER_SPEED_KMH,
     MIN_CALC_ELAPSED_S,
     STATIONARY_THRESHOLD_FACTOR,
     STATIONARY_THRESHOLD_MIN_M,
 )
-from .models import GroupData, PairState, pair_key
+from .models import GroupData, PairState, SpeedUnitDetector, pair_key
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -299,8 +301,9 @@ def _extract_speed(state: State) -> float | None:
         val = float(state.attributes["speed"])
     except (KeyError, TypeError, ValueError):
         return None
-    # Reject negatives (iOS -1 sentinel is blocked by HA schema, but defensive).
-    # Upper bound 1000 km/h covers any realistic tracked object.
+    # Raw value in the SOURCE's unit (m/s for Companion apps), converted to km/h by
+    # _speed_kmh. Reject negatives (iOS -1 sentinel is blocked by HA schema, but
+    # defensive). The generous raw bound only drops garbage; _speed_kmh caps the result.
     if not (0.0 <= val <= 1000.0):
         return None
     return val
@@ -608,6 +611,39 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         self.async_set_updated_data(group)
         await self._async_save_state()
 
+    def _speed_kmh(
+        self,
+        src: State,
+        detector: SpeedUnitDetector,
+        position: tuple[float, float, float | None] | None,
+        now: datetime,
+    ) -> float | None:
+        """Tracker ``speed`` attribute converted to km/h, or None when the unit is unknown.
+
+        HA gives ``speed`` no unit. Companion apps (mobile_app) document m/s; any other
+        source's unit is learned from its own movement (see SpeedUnitDetector) and the
+        value stays unknown until that is confident, rather than showing a wrongly
+        labelled number.
+        """
+        raw = _extract_speed(src)
+        if self._is_companion(src.entity_id):
+            factor: float | None = 3.6
+        else:
+            if position is not None:
+                detector.observe(position[0], position[1], position[2], now, raw)
+            factor = detector.factor
+        if raw is None or factor is None:
+            return None
+        kmh = raw * factor
+        return kmh if kmh <= MAX_TRACKER_SPEED_KMH else None
+
+    def _is_companion(self, entity_id: str) -> bool:
+        try:
+            entry = er.async_get(self.hass).async_get(entity_id)
+        except Exception:  # noqa: BLE001 - registry unavailable (early setup / tests)
+            return False
+        return entry is not None and entry.platform == "mobile_app"
+
     def _calc_pair(
         self,
         ps: PairState,
@@ -652,6 +688,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                             ps.today_zone_seconds.get(ps.last_bucket, 0.0) + post_inv
                         )
                 # same day: today counters already reflect prior ticks via _elapsed_s
+            elif ps.today_reset_date != now.date():
+                # ED-B4: invalid across midnight and not in proximity — roll the day here,
+                # otherwise yesterday's totals stay shown as "today" until the entity recovers.
+                ps.today_proximity_seconds = 0.0
+                ps.today_zone_seconds = {}
+                ps.today_reset_date = now.date()
             if ps.proximity:
                 ps.last_seen_together = now
             ps.proximity = False
@@ -665,8 +707,13 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # otherwise every mid-drive zone-name oscillation restarts the N=2 hysteresis
             # from zero and approaching never latches. Preserve the candidate + the
             # last-fix baseline while inside the display grace window (distance_m present);
-            # only reset when there is no prior data to carry (genuine cold/invalid state).
-            if ps.distance_m is None:
+            # only reset when there is no prior data to carry (genuine cold/invalid state)
+            # or the grace window has expired (K13: a baseline hours old would turn the
+            # first fix after a long outage into a bogus tiny closing speed / 1440 min ETA).
+            # stale_since is None on the first invalid tick, which is still in grace.
+            if ps.distance_m is None or (
+                ps.stale_since is not None and not self.is_within_grace(ps, now)
+            ):
                 ps.direction_candidate = None
                 ps.direction_candidate_count = 0
                 ps.last_fix_distance_m = None
@@ -760,35 +807,35 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             f"{acc_b:.1f}m" if acc_b is not None else "none",
         )
 
+        # Noise budget = uncertainty of the DELTA |dist_now - dist_base|, which combines both
+        # endpoints: the baseline's fixes (ps.accuracy_a/b, last tick's) and the current
+        # fixes (acc_a/b). All four terms are correct error propagation — not a
+        # double-count. Do not drop the ps.accuracy_* endpoints.
+        # ponytail: linear sum is the conservative worst-case bound. Upgrade path if a real
+        # teleport ever slips through: math.hypot(a,b,c,d) — quadrature is the
+        # statistically-correct combination for independent GPS errors (~half the budget →
+        # tighter gate). Not done now: no evidence the gate is too loose, and tighter risks
+        # false-rejecting genuine bounce (correlated urban-canyon errors violate independence).
+        noise_budget_m = (
+            (ps.accuracy_a or 0.0) + (ps.accuracy_b or 0.0) + (acc_a or 0.0) + (acc_b or 0.0)
+        )
+        # K12: the baseline is the last point the pair distance MOVED beyond the noise budget
+        # (speed_base_*), not the previous calc. prev_calc_time is re-stamped by every
+        # fix-less 1-min tick and by every update of the other device, so a sparse real fix
+        # (phone silent for minutes, then a 10 km jump) was divided by the seconds since
+        # the last tick: implied ~1200 km/h for a real 60 km/h move → false `speed_filter`
+        # rejection (and a teleport landing <5 s after a tick skipped the filter entirely).
         if (
             not is_zone_a
             and not is_zone_b
-            and ps.prev_distance_m is not None
-            and ps.prev_calc_time is not None
+            and ps.speed_base_distance_m is not None
+            and ps.speed_base_time is not None
             and self._max_speed_kmh > 0
-            and abs(dist_m - ps.prev_distance_m)
-            > (ps.accuracy_a or 0.0) + (ps.accuracy_b or 0.0) + (acc_a or 0.0) + (acc_b or 0.0)
+            and abs(dist_m - ps.speed_base_distance_m) > noise_budget_m
         ):
-            delta_s = max(0.0, (now - ps.prev_calc_time).total_seconds())
+            delta_s = max(0.0, (now - ps.speed_base_time).total_seconds())
             if delta_s >= 5.0:
-                # Noise budget = uncertainty of the DELTA |dist_now - dist_prev|, which
-                # combines both endpoints: dist_prev's fix (ps.accuracy_a/b, written last
-                # tick at ~L640) and dist_now's fix (acc_a/b, current tick). All four terms
-                # are correct error propagation — not a double-count. Do not drop the
-                # ps.accuracy_* endpoints.
-                # ponytail: linear sum is the conservative worst-case bound. Upgrade path if
-                # a real teleport ever slips through: math.hypot(a,b,c,d) — quadrature is the
-                # statistically-correct combination for independent GPS errors (~half the
-                # budget → tighter gate). Not done now: no evidence the gate is too loose,
-                # and tighter risks false-rejecting genuine bounce (correlated urban-canyon
-                # errors violate independence). Update the guard at ~L567 to match if changed.
-                noise_budget_m = (
-                    (ps.accuracy_a or 0.0)
-                    + (ps.accuracy_b or 0.0)
-                    + (acc_a or 0.0)
-                    + (acc_b or 0.0)
-                )
-                adjusted_delta_m = max(0.0, abs(dist_m - ps.prev_distance_m) - noise_budget_m)
+                adjusted_delta_m = abs(dist_m - ps.speed_base_distance_m) - noise_budget_m
                 implied_speed_kmh = adjusted_delta_m / delta_s * 3.6
                 if implied_speed_kmh > self._max_speed_kmh:
                     _LOGGER.debug(
@@ -797,10 +844,13 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                         entity_a,
                         entity_b,
                         implied_speed_kmh,
-                        abs(dist_m - ps.prev_distance_m) / delta_s * 3.6,
+                        abs(dist_m - ps.speed_base_distance_m) / delta_s * 3.6,
                         noise_budget_m,
                         self._max_speed_kmh,
                     )
+                    # The baseline is deliberately NOT advanced: while the bad state
+                    # persists, each recalculation re-evaluates it against the growing
+                    # elapsed time, so it is accepted only once it is physically plausible.
                     return _invalidate("speed_filter")
 
         direction: str | None = None
@@ -959,6 +1009,24 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         ps.last_bucket = calc_bucket(dist_m, self._bucket_thresholds)
         ps.prev_distance_m = dist_m
         ps.prev_calc_time = now
+        # K12: speed-filter baseline moves only on movement beyond the noise budget; a zone
+        # side makes the distance a centroid/static value, so drop the baseline instead.
+        if is_zone_a or is_zone_b:
+            ps.speed_base_distance_m = None
+            ps.speed_base_time = None
+        elif (
+            ps.speed_base_distance_m is None
+            or abs(dist_m - ps.speed_base_distance_m) > noise_budget_m
+        ):
+            ps.speed_base_distance_m = dist_m
+            ps.speed_base_time = now
+        elif ps.last_update_a is not None and ps.last_update_b is not None:
+            # Still within noise: the distance is confirmed unchanged as of the OLDER of
+            # the two devices' last arrivals. A silent device keeps that stamp old (sparse
+            # fix case stays measurable over the full gap); two devices that keep reporting
+            # a still pair keep the baseline fresh, so a later bogus jump is judged against
+            # minutes, not hours of stillness.
+            ps.speed_base_time = max(ps.speed_base_time, min(ps.last_update_a, ps.last_update_b))
         # F1: advance the direction/speed baseline ONLY on a real fix (or hold expiry),
         # never on a fix-less timer tick — so the next fix's delta spans the true
         # inter-fix interval, not the seconds since the last timer tick.
@@ -1052,8 +1120,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         ps.altitude_b_m = alt_b
         ps.altitude_delta_m = (alt_b - alt_a) if (alt_a is not None and alt_b is not None) else None
 
-        ps.speed_a_kmh = _extract_speed(src_a)
-        ps.speed_b_kmh = _extract_speed(src_b)
+        ps.speed_a_kmh = self._speed_kmh(
+            src_a, ps.speed_det_a, None if is_zone_a else (lat_a, lon_a, acc_a), now
+        )
+        ps.speed_b_kmh = self._speed_kmh(
+            src_b, ps.speed_det_b, None if is_zone_b else (lat_b, lon_b, acc_b), now
+        )
         ps.heading_a_deg = _extract_heading(src_a)
         ps.heading_b_deg = _extract_heading(src_b)
         ps.vertical_accuracy_a_m = vacc_a
@@ -1119,14 +1191,17 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                         ps.today_zone_seconds[_hold_bucket] = (
                             ps.today_zone_seconds.get(_hold_bucket, 0.0) + _hold_elapsed_s
                         )
-                ps.prev_distance_m = dist_m
                 ps.prev_calc_time = now
-                # F1: advance the direction baseline during hold too, so the expiry tick
-                # (hold_just_expired) can compute a delta (0 if stationary, or the real
-                # move during silence) instead of skipping direction for want of a
-                # baseline. Mirrors the prev_* advance above.
-                ps.last_fix_distance_m = dist_m
-                ps.last_fix_time = now
+                # K15: not when the distance is a zone-centroid value (zone fallback) or a
+                # rejected teleport — the null-out above must survive the hold.
+                if not (zone_fallback_a or zone_fallback_b or direction_teleport_rejected):
+                    ps.prev_distance_m = dist_m
+                    # F1: advance the direction baseline during hold too, so the expiry tick
+                    # (hold_just_expired) can compute a delta (0 if stationary, or the real
+                    # move during silence) instead of skipping direction for want of a
+                    # baseline. Mirrors the prev_* advance above.
+                    ps.last_fix_distance_m = dist_m
+                    ps.last_fix_time = now
                 return ps
             # Hold expired — credit elapsed proximity time if session still open,
             # then advance proximity_since to now (fresh session start post-hold).
@@ -1268,10 +1343,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # time-at-distance for each zone, not time-in-proximity-at-distance.
             # On EXIT tick, _elapsed_s covers time when pair was inside threshold —
             # use prev_distance_m_snapshot (the proximity-era distance) for the bucket.
+            # ED-B5: on the ENTRY tick it covers the time before the pair got close, so
+            # it takes the previous bucket too and is not proximity time (below).
             bucket_for_elapsed = calc_bucket(
                 (
                     prev_distance_m_snapshot
-                    if was_proximity and prev_distance_m_snapshot is not None
+                    if (was_proximity or ps.proximity) and prev_distance_m_snapshot is not None
                     else dist_m
                 ),
                 self._bucket_thresholds,
@@ -1279,7 +1356,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             ps.today_zone_seconds[bucket_for_elapsed] = (
                 ps.today_zone_seconds.get(bucket_for_elapsed, 0.0) + _elapsed_s
             )
-            if ps.proximity or was_proximity:
+            if was_proximity:
                 ps.today_proximity_seconds += _elapsed_s
 
         return ps

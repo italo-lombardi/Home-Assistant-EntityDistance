@@ -4,7 +4,7 @@
  * Force-directed graph: one circle per entity, lines between every pair.
  */
 
-const GROUP_CARD_VERSION = "0.4.5";
+const GROUP_CARD_VERSION = "0.5.0";
 
 console.info(
   `%c ENTITY-DISTANCE-GROUP-CARD %c v${GROUP_CARD_VERSION} %c — github.com/italo-lombardi`,
@@ -43,6 +43,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
   // ─── constants ───────────────────────────────────────────────────────────────
 
   const NODE_RADIUS = 32;
+  const MAX_GROUP_ENTITIES = 5;
   const MIN_EDGE_PX = 80;
   const MAX_EDGE_PX = 280;
   const REPULSION = 4500;
@@ -71,6 +72,11 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
 
   function _zoneColor(bucket) {
     return ZONE_COLORS[bucket] || "#9e9e9e";
+  }
+
+  // State string, or undefined for a missing/unknown/unavailable entity.
+  function _validState(s) {
+    return s && s.state !== "unknown" && s.state !== "unavailable" ? s.state : undefined;
   }
 
   function _dirArrow(dir) {
@@ -124,46 +130,43 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
     return hass.states[entityId]?.attributes?.entity_picture || null;
   }
 
-  /**
-   * Discover all pairs in hass.states that involve only entities from the given list.
-   * Returns array of { slug, entityA, entityB, distEntityId }
-   */
+  // Pairs are discovered through the per-pair Settings sensor: it carries
+  // entity_a/entity_b and stays available when the pair's distance sensor goes
+  // unavailable (which drops that sensor's attributes). Group-level Settings
+  // sensors have no entity_a/entity_b and are skipped.
+  function _pairSettingsSensors(hass) {
+    return Object.values(hass.states).filter(s =>
+      s.entity_id.startsWith("sensor.") &&
+      s.entity_id.endsWith("_settings") &&
+      s.attributes?.entity_a != null
+    );
+  }
+
   /**
    * Discover all pairs in hass.states that involve only entities from the given list.
    * Returns array of { slug, entityA, entityB, distEntityId }
    */
   function _getPairsForEntities(hass, entities) {
     const entitySet = new Set(entities);
-    return Object.values(hass.states)
-      .filter(s =>
-        s.entity_id.startsWith("sensor.") &&
-        s.entity_id.endsWith("_distance") &&
-        s.attributes?.entity_a != null &&
-        entitySet.has(s.attributes.entity_a) &&
-        entitySet.has(s.attributes.entity_b)
-      )
-      .map(s => ({
-        slug: s.entity_id.slice("sensor.".length, -"_distance".length),
-        entityA: s.attributes.entity_a,
-        entityB: s.attributes.entity_b,
-        distEntityId: s.entity_id,
-      }));
+    return _pairSettingsSensors(hass)
+      .filter(s => entitySet.has(s.attributes.entity_a) && entitySet.has(s.attributes.entity_b))
+      .map(s => {
+        const slug = s.entity_id.slice("sensor.".length, -"_settings".length);
+        return {
+          slug,
+          entityA: s.attributes.entity_a,
+          entityB: s.attributes.entity_b,
+          distEntityId: `sensor.${slug}_distance`,
+        };
+      });
   }
 
   /**
    * Discover all distinct groups in hass.states.
    * Returns array of { entities: [...], label: "..." }
    */
-  /**
-   * Discover all distinct groups in hass.states.
-   * Returns array of { entities: [...], label: "..." }
-   */
   function _discoverGroups(hass) {
-    const pairSensors = Object.values(hass.states).filter(s =>
-      s.entity_id.startsWith("sensor.") &&
-      s.entity_id.endsWith("_distance") &&
-      s.attributes?.entity_a != null
-    );
+    const pairSensors = _pairSettingsSensors(hass);
 
     // Build a set of all known pairs keyed as "a|b" (sorted)
     const pairSet = new Set();
@@ -209,7 +212,9 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
 
     for (const start of adj.keys()) {
       const neighbors = [start, ...(adj.get(start) || [])];
-      for (let size = neighbors.length; size >= 2; size--) {
+      // A group has at most 5 entities (config flow limit); capping the size also keeps
+      // the subset enumeration bounded for entities paired with many others.
+      for (let size = Math.min(neighbors.length, MAX_GROUP_ENTITIES); size >= 2; size--) {
         for (const combo of combinations(neighbors, size)) {
           const sorted = combo.sort();
           const key = sorted.join("|");
@@ -540,8 +545,20 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
       if (!this.hass) return false;
       const old = changed.get("hass");
       if (!old) return true;
+      // Pairs missing at the last rebuild (startup, restart) are only watched once
+      // discovered, so re-check discovery until the graph is complete.
+      const visible = this._visibleEntities();
+      if (
+        (this._pairs || []).length < (visible.length * (visible.length - 1)) / 2 &&
+        _getPairsForEntities(this.hass, visible).length !== this._pairs.length
+      ) return true;
       const watchIds = this._watchIds();
       return watchIds.some(id => old.states[id] !== this.hass.states[id]);
+    }
+
+    _visibleEntities() {
+      const hidden = new Set(this._config?.hidden_entities || []);
+      return (this._config?.entities || []).filter(e => !hidden.has(e));
     }
 
     _watchIds() {
@@ -642,7 +659,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
         const zoneState = this.hass.states[`sensor.${p.slug}_proximity_zone`];
         const proxState = this.hass.states[`binary_sensor.${p.slug}_in_proximity`];
         const distM = distState?.state !== "unknown" && distState?.state !== "unavailable" ? parseFloat(distState?.state) : null;
-        const zone = zoneState?.state;
+        const zone = _validState(zoneState);
         const inProx = proxState?.state === "on";
         const color = _zoneColor(zone);
         const strokeW = inProx ? 3 : 1.5;
@@ -1057,7 +1074,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
           </div>
           <div class="row" style="display:flex;align-items:center;gap:8px">
             <input type="checkbox" id="fixed_layout"
-              .checked=${this._config.fixed_layout === true}
+              .checked=${this._config.fixed_layout !== false}
               @change=${e => this._update("fixed_layout", e.target.checked)} />
             <label for="fixed_layout" style="margin:0;cursor:pointer">Equal spacing (ignore real distances)</label>
           </div>

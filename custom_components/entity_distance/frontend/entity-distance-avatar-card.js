@@ -42,17 +42,26 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
 
   // ─── helpers ────────────────────────────────────────────────────────────────
 
-  // Pair sensors have entity_a/entity_b attributes set by DistanceSensor.
-  // Slug = entity_id minus "sensor." prefix and "_distance" suffix.
+  // Pair sensors are discovered through the per-pair Settings sensor: it carries
+  // entity_a/entity_b and only goes unavailable when the coordinator fails. The
+  // distance sensor drops its attributes once the pair is unavailable (signal lost
+  // past the grace window), which used to make the pair vanish from the cards.
+  // Group-level Settings sensors have no entity_a/entity_b and are skipped.
+  // Slug = entity_id minus "sensor." prefix and "_settings" suffix.
   function _slug(id) {
-    if (!id.startsWith("sensor.") || !id.endsWith("_distance")) return null;
-    return id.slice("sensor.".length, -"_distance".length);
+    if (!id.startsWith("sensor.") || !id.endsWith("_settings")) return null;
+    return id.slice("sensor.".length, -"_settings".length);
+  }
+
+  function _pairEntities(hass, slug) {
+    const a = hass.states[`sensor.${slug}_settings`]?.attributes;
+    return { entityA: a?.entity_a, entityB: a?.entity_b };
   }
 
   function _getPairs(hass) {
     return Object.keys(hass.states)
       .filter(id => {
-        if (!id.startsWith("sensor.") || !id.endsWith("_distance")) return false;
+        if (!id.startsWith("sensor.") || !id.endsWith("_settings")) return false;
         const s = hass.states[id];
         return s?.attributes?.entity_a != null;
       })
@@ -208,6 +217,28 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
   }
 
   const SAFE_SCHEMES = /^(https?:\/\/|\/\/|\/)/;
+
+  // ─── card defaults (also read by the editor so absent keys show their real value) ─
+
+  const DEFAULTS = {
+    entity_a: "",
+    entity_b: "",
+    title: "",
+    show_direction: true,
+    show_zone: true,
+    show_proximity_badge: true,
+    show_speed: true,
+    show_eta: true,
+    show_altitude: false,
+    show_today_time: true,
+    show_proximity_duration: false,
+    show_last_seen: false,
+    show_proximity_rate: false,
+    show_unaccounted_time: false,
+    show_settings: false,
+    show_entity_states: true,
+    compact: false,
+  };
 
   // ─── card styles ─────────────────────────────────────────────────────────────
 
@@ -473,50 +504,12 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
     static getStubConfig(hass) {
       const pairs = _getPairs(hass);
       const slug = pairs.length > 0 ? pairs[0].slug : "";
-      return {
-        slug,
-        entity_a: "",
-        entity_b: "",
-        title: "",
-        show_direction: true,
-        show_zone: true,
-        show_proximity_badge: true,
-        show_speed: true,
-        show_eta: true,
-        show_altitude: false,
-        show_today_time: true,
-        show_proximity_duration: false,
-        show_last_seen: false,
-        show_proximity_rate: false,
-        show_unaccounted_time: false,
-        show_settings: false,
-        show_entity_states: true,
-        compact: false,
-      };
+      return { slug, ...DEFAULTS };
     }
 
     setConfig(config) {
       if (!config.slug) throw new Error("entity-distance-avatar-card: 'slug' is required.");
-      this._config = {
-        entity_a: "",
-        entity_b: "",
-        title: "",
-        show_direction: true,
-        show_zone: true,
-        show_proximity_badge: true,
-        show_speed: true,
-        show_eta: true,
-        show_altitude: false,
-        show_today_time: true,
-        show_proximity_duration: false,
-        show_last_seen: false,
-        show_proximity_rate: false,
-        show_unaccounted_time: false,
-        show_settings: false,
-        show_entity_states: true,
-        compact: false,
-        ...config,
-      };
+      this._config = { ...DEFAULTS, ...config };
     }
 
     getCardSize() { return this._config?.compact ? 3 : 4; }
@@ -545,9 +538,9 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
         `${p}_today_unaccounted_time`, `${p}_last_seen_together`,
         `${p}_settings`,
       ];
-      const distState = this.hass?.states[`${p}_distance`];
-      const entityA = this._config?.entity_a || distState?.attributes?.entity_a;
-      const entityB = this._config?.entity_b || distState?.attributes?.entity_b;
+      const pair = _pairEntities(this.hass, slug);
+      const entityA = this._config?.entity_a || pair.entityA;
+      const entityB = this._config?.entity_b || pair.entityB;
       if (entityA) ids.push(entityA);
       if (entityB) ids.push(entityB);
       return ids;
@@ -646,17 +639,15 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
       const dirColor = _dirColor(direction);
 
       const { nameA, nameB } = this._pairNames(slug);
-      const entityA = c.entity_a || null;
-      const entityB = c.entity_b || null;
+      const pair = _pairEntities(this.hass, slug);
+      const entityA = c.entity_a || pair.entityA || null;
+      const entityB = c.entity_b || pair.entityB || null;
       const displayNameA = (entityA && _personName(this.hass, entityA)) || nameA;
       const displayNameB = (entityB && _personName(this.hass, entityB)) || nameB;
 
       // Entity states
-      const distState = this.hass.states[`sensor.${slug}_distance`];
-      const resolvedEntityA = entityA || distState?.attributes?.entity_a || null;
-      const resolvedEntityB = entityB || distState?.attributes?.entity_b || null;
-      const stateA = _entityStateLabel(this.hass, resolvedEntityA);
-      const stateB = _entityStateLabel(this.hass, resolvedEntityB);
+      const stateA = _entityStateLabel(this.hass, entityA);
+      const stateB = _entityStateLabel(this.hass, entityB);
 
       // Stat boxes
       const showDur = c.show_proximity_duration && proxDurMin !== null;
@@ -690,15 +681,15 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
           <!-- hero: avatar A — distance — avatar B -->
           <div class="hero">
             <!-- person A -->
-            <div class="person-col ${resolvedEntityA ? "clickable" : ""}"
-              role=${resolvedEntityA ? "button" : nothing}
-              tabindex=${resolvedEntityA ? "0" : nothing}
-              @click=${resolvedEntityA ? () => this._openEntityMoreInfo(resolvedEntityA) : nothing}
-              @keydown=${resolvedEntityA
+            <div class="person-col ${entityA ? "clickable" : ""}"
+              role=${entityA ? "button" : nothing}
+              tabindex=${entityA ? "0" : nothing}
+              @click=${entityA ? () => this._openEntityMoreInfo(entityA) : nothing}
+              @keydown=${entityA
                 ? (e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
-                      this._openEntityMoreInfo(resolvedEntityA);
+                      this._openEntityMoreInfo(entityA);
                     }
                   }
                 : nothing}>
@@ -728,15 +719,15 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
             </div>
 
             <!-- person B -->
-            <div class="person-col ${resolvedEntityB ? "clickable" : ""}"
-              role=${resolvedEntityB ? "button" : nothing}
-              tabindex=${resolvedEntityB ? "0" : nothing}
-              @click=${resolvedEntityB ? () => this._openEntityMoreInfo(resolvedEntityB) : nothing}
-              @keydown=${resolvedEntityB
+            <div class="person-col ${entityB ? "clickable" : ""}"
+              role=${entityB ? "button" : nothing}
+              tabindex=${entityB ? "0" : nothing}
+              @click=${entityB ? () => this._openEntityMoreInfo(entityB) : nothing}
+              @keydown=${entityB
                 ? (e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
-                      this._openEntityMoreInfo(resolvedEntityB);
+                      this._openEntityMoreInfo(entityB);
                     }
                   }
                 : nothing}>
@@ -780,7 +771,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
               ${showSpeed ? html`
                 <div class="stat-box ${showSpeed && !showEta ? "full-width" : ""}"
                   style="background:rgba(14,165,233,0.1);border:1px solid rgba(14,165,233,0.25)">
-                  <span class="stat-box-label">💨 Approach speed</span>
+                  <span class="stat-box-label">💨 ${direction === "diverging" ? "Diverging speed" : "Approach speed"}</span>
                   <span class="stat-box-value" style="color:#0284c7">${speedKmh.toFixed(1)} km/h</span>
                 </div>` : nothing}
               ${showEta ? html`
@@ -904,7 +895,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
     _checkRow(key, label) {
       return html`
         <label class="check-row">
-          <input type="checkbox" .checked=${this._config[key] === true}
+          <input type="checkbox" .checked=${(this._config[key] ?? DEFAULTS[key]) === true}
             @change=${e => this._check(key, e)} />
           <span>${label}</span>
         </label>`;

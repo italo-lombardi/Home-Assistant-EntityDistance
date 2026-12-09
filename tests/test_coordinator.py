@@ -2224,11 +2224,28 @@ class TestCoordinatorLoadState:
         assert coord._pair_states[k].proximity is True
         assert coord._pair_states[k].proximity_since is not None
 
-    async def test_corrupt_data_does_not_raise(self):
-        coord, _ = self._make_coord_with_store(
-            {"person.alice__person.bob": {"proximity_duration_s": "not-a-float"}}
+    async def test_corrupt_data_resets_pair_to_clean_state(self):
+        # Fields restored BEFORE the corrupt one (today counters, last_seen) and a valid
+        # proximity_since must not survive: the handler swaps in a fresh PairState.
+        from homeassistant.util import dt as dt_util
+
+        coord, k = self._make_coord_with_store(
+            {
+                "person.alice__person.bob": {
+                    "today_reset_date": dt_util.now().date().isoformat(),
+                    "today_proximity_seconds": 99.0,
+                    "last_seen_together": "2025-01-01T00:00:00+00:00",
+                    "proximity_duration_s": "not-a-float",
+                    "proximity_since": "2025-01-01T00:00:00+00:00",
+                }
+            }
         )
-        await coord._async_load_state()  # should catch exception silently
+        await coord._async_load_state()
+        ps = coord._pair_states[k]
+        assert ps.proximity_duration_s == 0.0
+        assert ps.proximity is False
+        assert ps.proximity_since is None
+        assert ps == PairState(entity_a_id=k[0], entity_b_id=k[1])
 
     async def test_restores_last_known_display_values(self):
         # Persisted distance/direction/etc. are restored into the display grace

@@ -34,6 +34,14 @@ def _show(coordinator: EntityDistanceCoordinator, ps: PairState) -> bool:
     return ps.data_valid or coordinator.is_within_grace(ps, dt_util.now())
 
 
+class _PairAvailabilityMixin:
+    """Same availability as the numeric pair sensors: unavailable once grace expires (K28)."""
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.last_update_success and _show(self.coordinator, self._pair)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -96,7 +104,10 @@ async def async_setup_entry(
 
 
 class ProximityBinarySensor(
-    EnglishObjectIdMixin, CoordinatorEntity[EntityDistanceCoordinator], BinarySensorEntity
+    _PairAvailabilityMixin,
+    EnglishObjectIdMixin,
+    CoordinatorEntity[EntityDistanceCoordinator],
+    BinarySensorEntity,
 ):
     _object_id_domain = "binary_sensor"
     _attr_has_entity_name = True
@@ -186,7 +197,10 @@ class SameZoneBinarySensor(
 
 
 class BucketBinarySensor(
-    EnglishObjectIdMixin, CoordinatorEntity[EntityDistanceCoordinator], BinarySensorEntity
+    _PairAvailabilityMixin,
+    EnglishObjectIdMixin,
+    CoordinatorEntity[EntityDistanceCoordinator],
+    BinarySensorEntity,
 ):
     _object_id_domain = "binary_sensor"
     """On while the pair's current distance falls in a specific bucket."""
@@ -280,7 +294,10 @@ class AllInProximityBinarySensor(
 
 
 class ReliableBinarySensor(
-    EnglishObjectIdMixin, CoordinatorEntity[EntityDistanceCoordinator], BinarySensorEntity
+    _PairAvailabilityMixin,
+    EnglishObjectIdMixin,
+    CoordinatorEntity[EntityDistanceCoordinator],
+    BinarySensorEntity,
 ):
     _object_id_domain = "binary_sensor"
     """On while both sides of the pair have ≥ min_updates_reliable fresh GPS fixes
@@ -320,7 +337,10 @@ class ReliableBinarySensor(
 
 
 class AltitudeAlignedBinarySensor(
-    EnglishObjectIdMixin, CoordinatorEntity[EntityDistanceCoordinator], BinarySensorEntity
+    _PairAvailabilityMixin,
+    EnglishObjectIdMixin,
+    CoordinatorEntity[EntityDistanceCoordinator],
+    BinarySensorEntity,
 ):
     _object_id_domain = "binary_sensor"
     """On when both entities are at the same altitude (within threshold)."""
@@ -365,7 +385,10 @@ class AltitudeAlignedBinarySensor(
 
 
 class ApproachingBinarySensor(
-    EnglishObjectIdMixin, CoordinatorEntity[EntityDistanceCoordinator], BinarySensorEntity
+    _PairAvailabilityMixin,
+    EnglishObjectIdMixin,
+    CoordinatorEntity[EntityDistanceCoordinator],
+    BinarySensorEntity,
 ):
     _object_id_domain = "binary_sensor"
     """On while the pair is actively approaching each other."""

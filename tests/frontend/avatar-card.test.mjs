@@ -254,3 +254,79 @@ test("avatar editor: absent default-on key renders checked, default-off unchecke
   assert.match(ed._checkRow("show_entity_states", "L").__html, /\.checked=false/);
   assert.match(ed._checkRow("show_altitude", "L").__html, /\.checked=true/);
 });
+
+// ── no-signal badge ──────────────────────────────────────────────────────────
+
+const avatarWith = (proxState, config = {}) =>
+  renderAvatar({ show_last_seen: true, ...config }, {
+    ...baseStates("approaching"),
+    "binary_sensor.alice_bob_in_proximity": { state: proxState, attributes: {} },
+  });
+
+test("avatar badge: on -> In Proximity, off -> Not in Proximity", () => {
+  assert.match(avatarWith("on"), /prox-badge on">\s*In Proximity/);
+  assert.match(avatarWith("off"), /prox-badge off">\s*Not in Proximity/);
+});
+
+test("avatar badge: unavailable/unknown -> neutral No signal, no Together now", () => {
+  for (const st of ["unavailable", "unknown"]) {
+    const out = avatarWith(st);
+    assert.match(out, /prox-badge nosignal">\s*No signal/);
+    assert.doesNotMatch(out, /Not in Proximity|In Proximity|Together now/);
+  }
+  assert.match(avatarWith("on"), /Together now/);
+});
+
+// ── unit-aware readings, state label, initials sentinel, stub (batch j) ──────
+
+test("avatar: distance and speed honour the sensor's display unit", () => {
+  const states = baseStates("approaching");
+  states["sensor.alice_bob_distance"] = {
+    state: "3281",
+    attributes: { friendly_name: "Alice & Bob Distance", unit_of_measurement: "ft" },
+  };
+  states["sensor.alice_bob_approach_speed"] = {
+    state: "6.2",
+    attributes: { unit_of_measurement: "mph" },
+  };
+  const out = renderAvatar({}, states);
+  assert.match(out, /1\.0 km/);
+  assert.match(out, /10\.0 km\/h/);
+});
+
+test("avatar: zone friendly name is shown verbatim", () => {
+  const states = baseStates("approaching");
+  states["person.bob"] = { state: "Joe's Gym", attributes: { friendly_name: "Bob" } };
+  const out = renderAvatar({}, states);
+  assert.match(out, /person-state">Joe's Gym</);
+});
+
+test("avatar: entity_a 'none' means initials; absent or '' keeps the pair's entity", () => {
+  const withPhoto = renderAvatar({}, baseStates("approaching"));
+  assert.match(withPhoto, /<img src="\/api\/image\/serve\/alice"/);
+  // Older picker stubs persisted entity_a: "" -- must still resolve to the pair's entity.
+  assert.match(renderAvatar({ entity_a: "" }, baseStates("approaching")), /<img src="\/api\/image\/serve\/alice"/);
+  const out = renderAvatar({ entity_a: "none" }, baseStates("approaching"));
+  assert.doesNotMatch(out, /<img src/);
+  assert.match(out, /avatar-initials/);
+  assert.match(out, /person-name">Bob</); // B unaffected
+});
+
+test("avatar editor: None writes 'none', Auto removes the key, changing pair clears overrides", () => {
+  const Editor = classes["entity-distance-avatar-card-editor"];
+  const ed = new Editor();
+  ed.dispatchEvent = () => {};
+  ed.setConfig({ slug: "a_b", entity_a: "person.x", entity_b: "person.y" });
+  ed._select("entity_a", { target: { value: "none" } });
+  assert.equal(ed._config.entity_a, "none");
+  ed._select("entity_a", { target: { value: "" } });
+  assert.equal("entity_a" in ed._config, false);
+  ed._select("slug", { target: { value: "c_d" } });
+  assert.equal(ed._config.slug, "c_d");
+  assert.equal("entity_b" in ed._config, false);
+});
+
+test("avatar: getStubConfig yields a config setConfig accepts, even with no pairs", () => {
+  const Card = classes["entity-distance-avatar-card"];
+  assert.doesNotThrow(() => new Card().setConfig(Card.getStubConfig({ states: {} })));
+});

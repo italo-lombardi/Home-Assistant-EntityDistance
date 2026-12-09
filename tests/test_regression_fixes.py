@@ -253,6 +253,33 @@ class TestAsyncMigrateEntry:
         assert fn(already) is None
 
     @pytest.mark.asyncio
+    async def test_unique_id_migration_keeps_group_level_refresh_button(self):
+        """n=5: the Refresh button's unique_id is group-level, same in v1 and now."""
+        from custom_components.entity_distance import async_migrate_entry
+
+        hass = MagicMock()
+        hass.config_entries = MagicMock()
+        captured_fn = {}
+
+        async def _capture_migrate(h, entry_id, fn):
+            captured_fn["fn"] = fn
+
+        entry = MagicMock()
+        entry.version = 1
+        entry.entry_id = "ENTRY1"
+        entry.data = {"entity_a": "person.alice", "entity_b": "person.bob"}
+
+        with patch(
+            "custom_components.entity_distance.er.async_migrate_entries",
+            side_effect=_capture_migrate,
+        ):
+            await async_migrate_entry(hass, entry)
+
+        refresh = MagicMock()
+        refresh.unique_id = "ENTRY1_refresh"
+        assert captured_fn["fn"](refresh) is None
+
+    @pytest.mark.asyncio
     async def test_unique_id_migration_skips_unrelated_entries(self):
         from custom_components.entity_distance import async_migrate_entry
 
@@ -1399,6 +1426,72 @@ class TestResyncHoldFlushesProximity:
         # gap_s = 0 → today_proximity_seconds unchanged by gap block
         assert result.today_proximity_seconds == pytest.approx(500.0, abs=1.0)
 
+    def test_hold_expiry_credits_from_last_hold_tick_not_hold_until(self):
+        """n=0: window last hold tick -> hold_until is credited like proximity_duration_s."""
+        coord = _make_coordinator()
+        k = pair_key("person.alice", "person.bob")
+        state_a = _make_state("person.alice", 51.5, -0.1, 20)
+        state_b = _make_state("person.bob", 51.501, -0.1, 20)
+        coord.hass.states.get = MagicMock(
+            side_effect=lambda eid: state_a if eid == "person.alice" else state_b
+        )
+        coord.hass.bus.fire = MagicMock()
+        coord._resync_silence_s = 10.0
+        coord._resync_hold_s = 60.0
+        coord._resync_holding = {k: True}
+        coord._resync_hold_until = {k: _NOW - timedelta(seconds=30)}
+
+        ps = _fresh_pair()
+        ps.proximity = True
+        ps.proximity_since = datetime(2024, 6, 1, 11, 0, 0, tzinfo=UTC)
+        ps.today_reset_date = _NOW.date()
+        ps.today_proximity_seconds = 500.0
+        ps.distance_m = 50.0
+        ps.proximity_duration_s = 0.0
+        ps.prev_calc_time = _NOW - timedelta(seconds=90)  # last hold tick
+        ps.prev_distance_m = 50.0
+
+        with patch(
+            "custom_components.entity_distance.coordinator.ha_distance",
+            return_value=50.0,
+        ):
+            result = coord._calc_pair(ps, "person.alice", "person.bob", _NOW, set())
+
+        # 90 s since the last credited tick, not just the 30 s since hold_until
+        assert result.today_proximity_seconds == pytest.approx(590.0, abs=2.0)
+        assert sum(result.today_zone_seconds.values()) == pytest.approx(90.0, abs=2.0)
+
+    def test_hold_expiry_zero_hold_credits_last_tick(self):
+        """n=0: resync_hold_s=0 -> expiry tick credits the whole tick since the last one."""
+        coord = _make_coordinator()
+        k = pair_key("person.alice", "person.bob")
+        state_a = _make_state("person.alice", 51.5, -0.1, 20)
+        state_b = _make_state("person.bob", 51.501, -0.1, 20)
+        coord.hass.states.get = MagicMock(
+            side_effect=lambda eid: state_a if eid == "person.alice" else state_b
+        )
+        coord.hass.bus.fire = MagicMock()
+        coord._resync_hold_s = 0.0
+        coord._resync_holding = {k: True}
+        coord._resync_hold_until = {k: _NOW}
+
+        ps = _fresh_pair()
+        ps.proximity = True
+        ps.proximity_since = datetime(2024, 6, 1, 11, 0, 0, tzinfo=UTC)
+        ps.today_reset_date = _NOW.date()
+        ps.today_proximity_seconds = 0.0
+        ps.distance_m = 50.0
+        ps.prev_calc_time = _NOW - timedelta(seconds=60)
+        ps.prev_distance_m = 50.0
+
+        with patch(
+            "custom_components.entity_distance.coordinator.ha_distance",
+            return_value=50.0,
+        ):
+            result = coord._calc_pair(ps, "person.alice", "person.bob", _NOW, set())
+
+        assert result.today_proximity_seconds == pytest.approx(60.0, abs=2.0)
+
     def test_hold_expiry_no_double_credit_when_prev_calc_time_set(self):
         """Expiry tick with prev_calc_time set to last hold tick must not double-credit.
 
@@ -1498,7 +1591,9 @@ class TestResyncHoldFlushesProximity:
         ):
             coord._calc_pair(ps, "zone.home", "person.alice", _NOW, set())
         assert ps.last_update_a is None  # zone side untouched
-        assert ps.last_update_b == _NOW  # person side reset
+        assert ps.resync_ref_a is None
+        assert ps.resync_ref_b == _NOW  # person side re-armed via hidden clock
+        assert ps.last_update_b == _NOW - timedelta(seconds=10)  # Last Update NOT stamped
 
     def test_hold_expiry_zone_b_side_last_update_not_stamped(self):
         """Zone entity on B side must NOT get last_update stamped on hold expiry."""
@@ -1510,8 +1605,37 @@ class TestResyncHoldFlushesProximity:
             return_value=50.0,
         ):
             coord._calc_pair(ps, "person.alice", "zone.home", _NOW, set())
-        assert ps.last_update_a == _NOW  # person side reset
+        assert ps.resync_ref_a == _NOW  # person side re-armed via hidden clock
+        assert ps.last_update_a == _NOW - timedelta(seconds=10)  # Last Update NOT stamped
         assert ps.last_update_b is None  # zone side untouched
+        assert ps.resync_ref_b is None
+
+    def test_hold_expiry_does_not_stamp_last_update_and_does_not_rearm(self):
+        """ED-B14: silent phones keep their real Last Update; hold re-arms via its own clock."""
+        from custom_components.entity_distance.models import pair_key
+
+        coord = _make_coordinator()
+        a = _make_state("person.alice", 51.5, -0.1, 10)
+        b = _make_state("person.bob", 51.52, -0.1, 10)
+        coord.hass.states.get = lambda eid: {"person.alice": a, "person.bob": b}[eid]
+        coord._resync_silence_s = 600.0
+        coord._resync_hold_s = 60.0
+        k = pair_key("person.alice", "person.bob")
+        from custom_components.entity_distance.models import PairState
+
+        ps = PairState(entity_a_id=k[0], entity_b_id=k[1])
+        coord._pair_states = {k: ps}
+        coord._resync_holding = {k: False}
+        coord._resync_hold_until = {k: None}
+        t0 = _NOW
+        ps.last_update_a = ps.last_update_b = t0
+        holds = []
+        for m in (0, 5, 11, 12, 13, 22, 23):
+            coord._calc_pair(ps, k[0], k[1], t0 + timedelta(minutes=m), set())
+            holds.append(coord._resync_holding[k])
+        assert ps.last_update_a == t0 and ps.last_update_b == t0
+        # hold arms at +11, expires +12, re-arms only ~10 min later (+22), expires +23
+        assert holds == [False, False, True, False, False, True, False]
 
     def test_hold_expiry_cross_midnight_post_hold_zero_skips_bucket(self):
         """Hold expires exactly at midnight — post_hold==0, bucket credit must be skipped."""

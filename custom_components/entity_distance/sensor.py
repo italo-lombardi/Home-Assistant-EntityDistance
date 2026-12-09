@@ -860,16 +860,16 @@ class MinDistanceSensor(
 class SettingsSensor(
     EnglishObjectIdMixin, CoordinatorEntity[EntityDistanceCoordinator], SensorEntity
 ):
-    _object_id_domain = "sensor"
     """Diagnostic sensor exposing all proximity / filter settings.
 
-    State is a concise summary: ``"<entry>/<exit>m · <debounce>s · zones
-    <vn>/<n>/<m>/<f>m"``. Full settings dict surfaced via
+    State is a concise summary: ``"proximity ≤ <X>m (<zone>) · zones
+    <vn>/<n>/<m>/<f>m · debounce <X>s"``. Full settings dict surfaced via
     ``extra_state_attributes``. Registered on the group device once and on
     every pair device so the per-pair Lovelace card can reference a
     pair-slug-derived entity_id.
     """
 
+    _object_id_domain = "sensor"
     _attr_has_entity_name = True
     _attr_translation_key = "settings"
     _attr_entity_category = EntityCategory.DIAGNOSTIC

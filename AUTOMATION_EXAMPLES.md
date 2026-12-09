@@ -161,26 +161,24 @@ automation:
 
 ## 8. Alert when two people are on different floors
 
-Fires when the elevation difference exceeds 30 m (safe GPS noise margin)
-and they are close horizontally. Requires mobile app GPS on both devices.
+Fires when the elevation difference stays above 30 m (a safe margin over typical
+GPS vertical noise) and they are close horizontally. Requires mobile app GPS on both
+devices. The trigger checks the elevation difference itself, so it does not depend on
+the Same Altitude threshold (default 5 m), which would fire on ordinary GPS noise.
 
 ```yaml
 automation:
   - alias: "Alice and Bob on different floors"
     trigger:
-      - platform: state
-        entity_id: binary_sensor.alice_bob_same_altitude
-        to: "off"
+      - platform: template
+        value_template: >
+          {{ states('sensor.alice_bob_elevation_difference') | float(0) | abs > 30 }}
         for:
           seconds: 30
     condition:
       - condition: numeric_state
         entity_id: sensor.alice_bob_distance
         below: 100          # close horizontally
-      - condition: template
-        value_template: >
-          {{ state_attr('sensor.alice_bob_elevation_difference', 'altitude_a_m') is not none
-             and state_attr('sensor.alice_bob_elevation_difference', 'altitude_b_m') is not none }}
     action:
       - service: notify.mobile_app_alice
         data:

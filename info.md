@@ -10,7 +10,7 @@ Track the distance between any two or more entities — people, devices, or zone
 - 36 sensors per pair: distance, proximity zone, proximity zone number, proximity duration, proximity rate, proximity tracking started, last seen together, today proximity time, today zone times, direction, direction level, approach speed, ETA, GPS accuracy, GPS speed, GPS heading, GPS vertical accuracy, last update, update count, entity state, today unaccounted time, altitude (per entity)
 - **Same Altitude** binary sensor — ON when altitude difference ≤ threshold (default 5 m), configurable 0–100 m; `unknown` when altitude is missing or the pair is outside the proximity zone distance
 - **Approaching** binary sensor per pair — ON while the pair's direction is Approaching
-- **Reliable** binary sensor per pair — ON when both entities have enough recent location updates
+- **Reliable** binary sensor per pair — ON when both entities have enough recent updates (any state or attribute update of the tracker)
 - **Same Zone** binary sensor per pair — ON when both entities share the same named zone, OFF otherwise (never `unknown`)
 - Proximity binary sensor driven by zone boundaries — select which zone triggers "In Proximity"
 - Direction of travel — approaching, diverging, or stationary (GPS jitter filtered)
@@ -19,7 +19,7 @@ Track the distance between any two or more entities — people, devices, or zone
 - Today proximity time — total minutes together today, resets at midnight
 - GPS accuracy and implied speed filters — reject unreliable location updates
 - **Person source fallback** — altitude, speed, heading, and vertical accuracy automatically read from active source device tracker for `person.*` entities
-- **HA 2026.7 compatible** — sensors stay valid when a person is home via WiFi/BT scanner (zone coordinate fallback)
+- **HA 2026.7 compatible** — sensors stay valid when a person is home via WiFi/BT scanner (zone coordinate fallback); direction, approach speed and ETA still work for a partner approaching them
 - Reliability tracking — min update count in a fixed 30-minute window before the In Proximity sensor turns ON
 - Diagnostic sensors — GPS accuracy, GPS speed, GPS heading, GPS vertical accuracy, last update, update count per entity
 - Refresh button — triggers mobile app location update for all entities in the group

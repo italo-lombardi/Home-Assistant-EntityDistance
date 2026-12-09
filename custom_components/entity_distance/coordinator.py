@@ -1108,7 +1108,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             ]
         ) and None not in _arrivals:
             # Still within noise: the distance is confirmed unchanged as of the OLDER of
-            # the devices' last arrivals (a real zone side never arrives, so it is left out).
+            # the devices' last arrivals (a real zone side's arrivals are occupancy changes, not position fixes, so it is left out).
             # A silent device keeps that stamp old (sparse fix case stays measurable over the
             # full gap); devices that keep reporting a still pair keep the baseline fresh, so
             # a later bogus jump is judged against minutes, not hours of stillness.
@@ -1220,8 +1220,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # Resync silence — check before proximity transitions so hold returns early
         # without mutating ps.proximity, keeping the entry transition deferred to a
         # post-hold tick (so binary_sensor.in_proximity does not flap on/off).
-        # Skip for true zone entities — zones never emit state_changed so staleness
-        # is always huge; treating that as a resync condition causes a permanent loop.
+        # Skip for true zone entities — a zone is a fixed point, not a reporting device: its
+        # state only changes when occupancy changes, so hours of silence are normal and say
+        # nothing about staleness; treating that as a resync condition causes a permanent loop.
         # Zone-fallback persons DO emit state_changed (scanner keepalives) so they
         # participate in staleness checking; use _is_zone() not the composite flag.
         # Exception: a scanner zone-fallback side paired with a GPS side is a fixed point, so
@@ -1233,8 +1234,8 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             _check_a = not _is_zone(state_a) and not _fixed_a and ps.last_update_a is not None
             _check_b = not _is_zone(state_b) and not _fixed_b and ps.last_update_b is not None
             # Only fire when there is at least one trackable (non-zone) side
-            # AND every trackable side is stale. A zone entity never updates,
-            # so not having last_update does not count as staleness.
+            # AND every trackable side is stale. A zone's last_update is not a liveness
+            # signal (it only moves with occupancy), so it does not count as staleness.
             if _check_a or _check_b:
                 a_stale = (
                     _check_a
@@ -1479,15 +1480,16 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
     def is_reliable(self, ps: PairState, now: datetime | None = None) -> bool:
         """True when both sides have ≥ min_updates_reliable fixes in the fixed (tumbling) window.
 
-        Zone entities never emit state_changed (no update counter advances), so a
-        zone side is treated as always passing. For non-zone sides, an elapsed
+        A zone is a fixed point whose state only changes with occupancy (its update
+        counter is populated but says nothing about liveness), so a zone side is
+        treated as always passing. For non-zone sides, an elapsed
         window means the stored count is stale → 0, matching UpdateCountSensor.
         """
         now = now or dt_util.utcnow()
 
         def _effective_count(entity_id: str, count: int, window_start: datetime | None) -> int:
             if entity_id.startswith("zone."):
-                return self._min_updates_reliable  # zone never updates; treat as passing
+                return self._min_updates_reliable  # zone is not a reporting device; passes
             if window_start is None:
                 return 0
             if (now - window_start).total_seconds() >= self._updates_window_s:

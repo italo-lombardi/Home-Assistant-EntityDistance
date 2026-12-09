@@ -828,6 +828,17 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         noise_budget_m = (
             (ps.accuracy_a or 0.0) + (ps.accuracy_b or 0.0) + (acc_a or 0.0) + (acc_b or 0.0)
         )
+        # Previous arrival (+debounce, so it lines up with a calc stamp) of each pending
+        # GPS-moving side. A zone side's previous update is its last occupancy change,
+        # possibly hours old, and says nothing about how long the moving device was silent.
+        _prev_arrivals = [
+            pu + timedelta(seconds=self._debounce_s)
+            for pu, e, z in (
+                (ps.prev_update_a, entity_a, is_zone_a),
+                (ps.prev_update_b, entity_b, is_zone_b),
+            )
+            if pu is not None and e in pending and not z
+        ]
         # K12: the baseline is the last point the pair distance MOVED beyond the noise budget
         # (speed_base_*), not the previous calc. prev_calc_time is re-stamped by every
         # fix-less 1-min tick and by every update of the other device, so a sparse real fix
@@ -848,14 +859,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # The baseline is re-stamped by EITHER device moving the pair distance, so a
             # device that was silent and now reports is measured over its own silence
             # (its arrival before this batch), not the other device's last update.
-            base_time = min(
-                [ps.speed_base_time]
-                + [
-                    pu + timedelta(seconds=self._debounce_s)
-                    for pu, e in ((ps.prev_update_a, entity_a), (ps.prev_update_b, entity_b))
-                    if pu is not None and e in pending
-                ]
-            )
+            base_time = min([ps.speed_base_time, *_prev_arrivals])
             delta_s = max(0.0, (now - base_time).total_seconds())
             if delta_s >= 5.0:
                 adjusted_delta_m = abs(dist_m - ps.speed_base_distance_m) - noise_budget_m
@@ -928,31 +932,15 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # gap's displacement over a few seconds (observed 332 km/h for a real 26 km/h).
             # Same per-device silence correction as the K12 speed filter below: measure from
             # the older of the baseline and the pending device's previous arrival.
-            delta_s = max(
-                0.0,
-                (
-                    now
-                    - min(
-                        [ps.last_fix_time]
-                        + [
-                            pu + timedelta(seconds=self._debounce_s)
-                            for pu, e in (
-                                (ps.prev_update_a, entity_a),
-                                (ps.prev_update_b, entity_b),
-                            )
-                            if pu is not None and e in pending
-                        ]
-                    )
-                ).total_seconds(),
-            )
+            delta_s = max(0.0, (now - min([ps.last_fix_time, *_prev_arrivals])).total_seconds())
             # First fix of a device after a restart (prev_update is transient) while the
             # OTHER device already seeded the baseline: its silence is unknown, so the
             # displacement cannot be turned into a speed. Direction stays; speed/ETA unknown.
             _speed_unknown = any(
-                e in pending and not z and pu is None and other is not None
-                for pu, e, z, other in (
-                    (ps.prev_update_a, entity_a, is_zone_a, ps.last_update_b),
-                    (ps.prev_update_b, entity_b, is_zone_b, ps.last_update_a),
+                e in pending and not z and pu is None and other is not None and not zo
+                for pu, e, z, other, zo in (
+                    (ps.prev_update_a, entity_a, is_zone_a, ps.last_update_b, is_zone_b),
+                    (ps.prev_update_b, entity_b, is_zone_b, ps.last_update_a, is_zone_a),
                 )
             )
 

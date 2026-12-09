@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from unittest.mock import patch
 
 from custom_components.entity_distance.models import pair_key
-from tests.conftest import make_state
+from tests.conftest import make_state, make_zone_state
 from tests.test_zone_fallback_and_speed_filter import _make_coord_coordinator
 
 A, B = "person.a", "person.b"
@@ -107,3 +107,50 @@ def test_single_device_stream_with_debounce_not_biased():
         with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=dist):
             result = coord._calc_pair(ps, A, B, now, {B})
     assert 29.5 < result.closing_speed_kmh < 30.5
+
+
+Z = "zone.work"
+
+
+def _zone_pair_coord():
+    coord = _make_coord_coordinator(entities=[A, Z], max_speed_kmh=1000.0)
+    coord.hass.states.async_all.return_value = []
+    zone = make_zone_state(Z, 51.5, -0.1)
+    person = make_state(A, 51.5, -0.1, accuracy=0)
+    coord.hass.states.get.side_effect = lambda e: {A: person, Z: zone}[e]
+    return coord, coord._pair_states[pair_key(A, Z)]
+
+
+def test_zone_side_previous_update_does_not_stretch_speed_interval():
+    """Person arrives at the zone: person fix + zone occupancy change in one batch. The zone's
+    previous update is hours old; it must not become the speed interval (would give ~0 km/h
+    and disable the teleport gate)."""
+    coord, ps = _zone_pair_coord()
+    t0 = datetime.fromisoformat("2026-12-09T12:00:00+00:00")
+    # seed: person fix at t0
+    ps.prev_update_a, ps.last_update_a = None, t0
+    with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=1000.0):
+        coord._calc_pair(ps, A, Z, t0, {A})
+    # 30 s later: person moved 250 m closer; zone changed too, its previous change 6 h ago
+    t1 = t0 + timedelta(seconds=30)
+    ps.prev_update_a, ps.last_update_a = t0, t1
+    ps.prev_update_b, ps.last_update_b = t0 - timedelta(hours=6), t1
+    with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=750.0):
+        result = coord._calc_pair(ps, A, Z, t1, {A, Z})
+    assert 29.5 < result.closing_speed_kmh < 30.5
+
+
+def test_first_person_fix_after_restart_vs_zone_still_publishes_speed():
+    """The zone's last_update is not a GPS baseline seed: a person's first fix after a
+    restart must not be treated as 'other device already seeded'."""
+    coord, ps = _zone_pair_coord()
+    t0 = datetime.fromisoformat("2026-12-09T12:00:00+00:00")
+    ps.last_update_b = t0 - timedelta(seconds=100)  # zone changed once since restart
+    ps.prev_update_a, ps.last_update_a = None, t0
+    with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=1000.0):
+        coord._calc_pair(ps, A, Z, t0, {A})
+    t1 = t0 + timedelta(seconds=30)
+    ps.prev_update_a, ps.last_update_a = None, t1  # prev unknown (transient)
+    with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=750.0):
+        result = coord._calc_pair(ps, A, Z, t1, {A})
+    assert result.closing_speed_kmh is not None

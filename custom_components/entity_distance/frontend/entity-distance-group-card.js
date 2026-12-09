@@ -499,9 +499,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
         if (fixedLayout) {
           targetLength = FIXED_EDGE_PX;
         } else {
-          const distState = this.hass.states[`sensor.${p.slug}_distance`];
-          const distM = distState && distState.state !== "unknown" && distState.state !== "unavailable"
-            ? parseFloat(distState.state) : maxDist;
+          const distM = _distM(this.hass.states[`sensor.${p.slug}_distance`]) ?? maxDist;
           const ratio = maxDist > 0 ? Math.min(distM / maxDist, 1) : 0.5;
           targetLength = MIN_EDGE_PX + ratio * (MAX_EDGE_PX - MIN_EDGE_PX);
         }

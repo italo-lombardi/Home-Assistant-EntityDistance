@@ -240,6 +240,19 @@ test("group: edge distance honours the sensor's display unit", () => {
   assert.match(wrap.innerHTML, />1\.0 km</);
 });
 
+test("group: non-fixed layout scales edges by distance in metres, whatever the display unit", () => {
+  const states = {
+    ...pairStates([["a_b", "person.a", "person.b"], ["a_c", "person.a", "person.c"], ["b_c", "person.b", "person.c"]]),
+    "sensor.a_b_distance": { state: "3281", attributes: { unit_of_measurement: "ft" } }, // ~1000 m
+    "sensor.a_c_distance": { state: "6562", attributes: { unit_of_measurement: "ft" } }, // ~2000 m
+    "sensor.b_c_distance": { state: "6562", attributes: { unit_of_measurement: "ft" } },
+  };
+  const { c } = groupCard({ entities: ["person.a", "person.b", "person.c"], fixed_layout: false }, states);
+  c._buildSim(360);
+  const [ab, ac] = c._sim.edges;
+  assert.ok(ab.targetLength < ac.targetLength, `${ab.targetLength} should be shorter than ${ac.targetLength}`);
+});
+
 test("group: missing distance entity gives no NaN label", () => {
   const { c, wrap } = groupCard({}, groupStates("off", undefined));
   c._buildSim(360);

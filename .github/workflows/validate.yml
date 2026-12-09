@@ -2,8 +2,14 @@ name: Validate
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+
+# A PR branch push no longer fires both the push and pull_request runs; superseded runs are cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -37,15 +43,26 @@ jobs:
         with:
           python-version: "3.14"
       - name: Install ruff
-        run: pip install ruff==0.16.1
+        run: pip install -r requirements_lint.txt
       - name: Run ruff check
         run: ruff check .
       - name: Run ruff format check
         run: ruff format --check .
 
   test:
-    name: Tests
+    name: Tests (${{ matrix.name }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Newest PHACC (pinned in requirements_test.txt): tracks the latest HA it supports,
+          # so the HA 2026.11+ dataclass DeviceInfo is covered as soon as PHACC ships it.
+          - name: latest HA
+            install: -r requirements_test.txt
+          # PHACC 0.13.357 pins homeassistant==2026.8.3: the minimum HA in hacs.json (2026.8.0).
+          - name: minimum HA 2026.8
+            install: pytest-homeassistant-custom-component==0.13.357
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python
@@ -53,7 +70,7 @@ jobs:
         with:
           python-version: "3.14"
       - name: Install dependencies
-        run: pip install -r requirements_test.txt
+        run: pip install ${{ matrix.install }}
       - name: Run tests
         run: pytest tests/ --tb=short -q
 

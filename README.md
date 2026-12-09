@@ -153,7 +153,7 @@ Each configured group creates one HA device (the group) with per-pair sub-device
 | Estimated Arrival Time | Minutes until together (only when approaching) | `duration` |
 | GPS Accuracy (Name A) | GPS fix accuracy of entity A in meters | `distance` |
 | GPS Accuracy (Name B) | GPS fix accuracy of entity B in meters | `distance` |
-| GPS Speed (Name A) | GPS-reported ground speed of entity A in km/h. `unknown` when stationary or not provided by device | `speed` |
+| GPS Speed (Name A) | GPS-reported ground speed of entity A in km/h (unit auto-detected, see below). `unknown` when stationary, not provided, or the unit is not yet known | `speed` |
 | GPS Speed (Name B) | GPS-reported ground speed of entity B in km/h | `speed` |
 | GPS Heading (Name A) | GPS compass bearing of entity A (0–360°, clockwise from North). `unknown` when stationary or not provided | — |
 | GPS Heading (Name B) | GPS compass bearing of entity B | — |
@@ -282,7 +282,7 @@ Reads the `altitude` attribute (metres, WGS-84) directly from each entity's sour
 
 These are **diagnostic sensors** (hidden by default in HA UI). They expose raw GPS telemetry from each entity's device tracker:
 
-- **GPS Speed** — ground speed in km/h from the `speed` attribute. `unknown` when stationary or not reported.
+- **GPS Speed** — ground speed in km/h from the `speed` attribute. `unknown` when stationary or not reported. Home Assistant gives `speed` no unit, so the unit is handled automatically: Companion app trackers report m/s and are converted; for any other source (GPSLogger, Traccar, …) the unit is learned from the tracker's own movement (m/s vs km/h) after about 8 position updates while it travels, and the sensor stays `unknown` until then or if the unit can't be told apart (e.g. knots or mph). The unit is re-learned after a restart.
 - **GPS Heading** — compass bearing 0–360° (clockwise from North) from the `course` attribute. `unknown` when stationary or not reported.
 - **GPS Vertical Accuracy** — vertical GPS fix quality in metres from the `vertical_accuracy` attribute. Use this to qualify altitude readings: an elevation difference is only meaningful when both vertical accuracies are low.
 

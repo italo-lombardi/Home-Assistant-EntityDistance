@@ -11,6 +11,7 @@ from homeassistant.const import (
     STATE_UNKNOWN,
 )
 from homeassistant.core import HomeAssistant, State, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.event import (
     async_track_state_change_event,
@@ -68,11 +69,12 @@ from .const import (
     DIRECTION_MIN_INTERVAL_S,
     DIRECTION_STATIONARY,
     DOMAIN,
+    MAX_TRACKER_SPEED_KMH,
     MIN_CALC_ELAPSED_S,
     STATIONARY_THRESHOLD_FACTOR,
     STATIONARY_THRESHOLD_MIN_M,
 )
-from .models import GroupData, PairState, pair_key
+from .models import GroupData, PairState, SpeedUnitDetector, pair_key
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -299,8 +301,9 @@ def _extract_speed(state: State) -> float | None:
         val = float(state.attributes["speed"])
     except (KeyError, TypeError, ValueError):
         return None
-    # Reject negatives (iOS -1 sentinel is blocked by HA schema, but defensive).
-    # Upper bound 1000 km/h covers any realistic tracked object.
+    # Raw value in the SOURCE's unit (m/s for Companion apps), converted to km/h by
+    # _speed_kmh. Reject negatives (iOS -1 sentinel is blocked by HA schema, but
+    # defensive). The generous raw bound only drops garbage; _speed_kmh caps the result.
     if not (0.0 <= val <= 1000.0):
         return None
     return val
@@ -607,6 +610,39 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         )
         self.async_set_updated_data(group)
         await self._async_save_state()
+
+    def _speed_kmh(
+        self,
+        src: State,
+        detector: SpeedUnitDetector,
+        position: tuple[float, float, float | None] | None,
+        now: datetime,
+    ) -> float | None:
+        """Tracker ``speed`` attribute converted to km/h, or None when the unit is unknown.
+
+        HA gives ``speed`` no unit. Companion apps (mobile_app) document m/s; any other
+        source's unit is learned from its own movement (see SpeedUnitDetector) and the
+        value stays unknown until that is confident, rather than showing a wrongly
+        labelled number.
+        """
+        raw = _extract_speed(src)
+        if self._is_companion(src.entity_id):
+            factor: float | None = 3.6
+        else:
+            if position is not None:
+                detector.observe(position[0], position[1], position[2], now, raw)
+            factor = detector.factor
+        if raw is None or factor is None:
+            return None
+        kmh = raw * factor
+        return kmh if kmh <= MAX_TRACKER_SPEED_KMH else None
+
+    def _is_companion(self, entity_id: str) -> bool:
+        try:
+            entry = er.async_get(self.hass).async_get(entity_id)
+        except Exception:  # noqa: BLE001 - registry unavailable (early setup / tests)
+            return False
+        return entry is not None and entry.platform == "mobile_app"
 
     def _calc_pair(
         self,
@@ -1066,8 +1102,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         ps.altitude_b_m = alt_b
         ps.altitude_delta_m = (alt_b - alt_a) if (alt_a is not None and alt_b is not None) else None
 
-        ps.speed_a_kmh = _extract_speed(src_a)
-        ps.speed_b_kmh = _extract_speed(src_b)
+        ps.speed_a_kmh = self._speed_kmh(
+            src_a, ps.speed_det_a, None if is_zone_a else (lat_a, lon_a, acc_a), now
+        )
+        ps.speed_b_kmh = self._speed_kmh(
+            src_b, ps.speed_det_b, None if is_zone_b else (lat_b, lon_b, acc_b), now
+        )
         ps.heading_a_deg = _extract_heading(src_a)
         ps.heading_b_deg = _extract_heading(src_b)
         ps.vertical_accuracy_a_m = vacc_a

@@ -265,7 +265,7 @@ automation:
 
 ## 12. Detect vehicle vs. on-foot travel
 
-GPS Speed bands: walking ≤ 7 km/h, cycling ≤ 25 km/h, driving > 25 km/h.
+GPS Speed is always km/h (Companion m/s values are converted; other sources are auto-detected, `unknown` until learned). Bands: walking ≤ 7 km/h, cycling ≤ 25 km/h, driving > 25 km/h.
 
 ```yaml
 automation:

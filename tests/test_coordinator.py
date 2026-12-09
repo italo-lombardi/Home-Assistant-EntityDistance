@@ -3338,7 +3338,13 @@ class TestCalcPairGpsAttributes:
     """Integration tests for speed/heading/vacc in _calc_pair + person source fallback."""
 
     def _run(
-        self, attrs_a, attrs_b, entity_a="device_tracker.alice", entity_b="device_tracker.bob"
+        self,
+        attrs_a,
+        attrs_b,
+        entity_a="device_tracker.alice",
+        entity_b="device_tracker.bob",
+        companion=True,
+        learned_factor=None,
     ):
         from unittest.mock import patch
 
@@ -3349,21 +3355,44 @@ class TestCalcPairGpsAttributes:
         coordinator = _make_calc_pair_coordinator(entities=[entity_a, entity_b])
         k = pair_key(entity_a, entity_b)
         ps = coordinator._pair_states[k]
+        ps.speed_det_a.factor = ps.speed_det_b.factor = learned_factor
 
         state_a = State(entity_a, "home", {**{"latitude": 51.5, "longitude": -0.1}, **attrs_a})
         state_b = State(entity_b, "home", {**{"latitude": 51.6, "longitude": -0.2}, **attrs_b})
         coordinator.hass.states.get.side_effect = lambda eid: (
             state_a if eid == entity_a else state_b
         )
-        with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=500.0):
+        with (
+            patch("custom_components.entity_distance.coordinator.ha_distance", return_value=500.0),
+            patch.object(coordinator, "_is_companion", return_value=companion),
+        ):
             return coordinator._calc_pair(
                 ps, entity_a, entity_b, datetime.now().astimezone(), set()
             )
 
-    def test_speed_populated(self):
-        ps = self._run({"speed": 50.0}, {"speed": 30.0})
+    def test_speed_companion_converted_from_ms(self):
+        """Companion `speed` is m/s -> km/h (x3.6)."""
+        ps = self._run({"speed": 10.0}, {"speed": 5.0})
+        assert ps.speed_a_kmh == pytest.approx(36.0)
+        assert ps.speed_b_kmh == pytest.approx(18.0)
+
+    def test_speed_unknown_source_unit_not_learned_yet(self):
+        """Non-Companion source with no learned unit -> speed unknown, not a wrong number."""
+        ps = self._run({"speed": 50.0}, {"speed": 30.0}, companion=False)
+        assert ps.speed_a_kmh is None
+        assert ps.speed_b_kmh is None
+
+    def test_speed_learned_factor_applied(self):
+        """Non-Companion source with a learned unit uses the detector factor."""
+        ps = self._run({"speed": 50.0}, {"speed": 30.0}, companion=False, learned_factor=1.0)
         assert ps.speed_a_kmh == pytest.approx(50.0)
         assert ps.speed_b_kmh == pytest.approx(30.0)
+
+    def test_speed_over_cap_dropped(self):
+        """Converted speed above MAX_TRACKER_SPEED_KMH is garbage -> None."""
+        ps = self._run({"speed": 500.0}, {"speed": 1.0})
+        assert ps.speed_a_kmh is None
+        assert ps.speed_b_kmh == pytest.approx(3.6)
 
     def test_heading_populated(self):
         ps = self._run({"course": 270.0}, {"course": 90.0})
@@ -3433,8 +3462,8 @@ class TestCalcPairGpsAttributes:
         assert ps.altitude_a_m == pytest.approx(42.0)
         assert ps.altitude_b_m == pytest.approx(50.0)
         assert ps.altitude_delta_m == pytest.approx(8.0)
-        assert ps.speed_a_kmh == pytest.approx(5.0)
-        assert ps.speed_b_kmh == pytest.approx(0.0)
+        assert ps.speed_a_kmh is None  # unit not learned for a non-Companion tracker
+        assert ps.speed_b_kmh is None
 
 
 class TestCalcPairVerticalAccuracyFilter:

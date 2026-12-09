@@ -871,9 +871,21 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             self._resync_holding.get(k, False) and _hold_until is not None and now >= _hold_until
         )
 
+        # ED-B12: with exactly one scanner zone-fallback side that side is a fixed point
+        # (zone centre), so direction works against the other side's GPS. A change of the
+        # fallback flags since the baseline (GPS <-> zone-centre coordinates looks like a
+        # teleport) drops the baseline: no direction this tick, the next fix re-seeds it.
+        _fallback = (zone_fallback_a, zone_fallback_b)
+        _fallback_changed = _fallback != ps.last_fix_fallback
+        if _fallback_changed:
+            ps.last_fix_fallback = _fallback
+            ps.last_fix_distance_m = None
+            ps.last_fix_time = None
+            ps.direction_candidate = None
+            ps.direction_candidate_count = 0
+
         if (
-            not zone_fallback_a
-            and not zone_fallback_b
+            not (zone_fallback_a and zone_fallback_b)
             and ps.last_fix_distance_m is not None
             and ps.last_fix_time is not None
         ):
@@ -925,10 +937,17 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 # ps.accuracy_a/b may be stale if a resync hold just expired (hold path
                 # returns early before writing accuracy). Fall back to current acc_a/b so
                 # the first post-hold tick uses a full budget instead of old+new mix.
-                _prev_acc_a = ps.accuracy_a if ps.accuracy_a is not None else acc_a
-                _prev_acc_b = ps.accuracy_b if ps.accuracy_b is not None else acc_b
+                # A scanner zone-fallback side is a fixed point: its zone radius is not
+                # motion noise, so it contributes nothing to the budget.
+                _cur_acc_a = None if zone_fallback_a else acc_a
+                _cur_acc_b = None if zone_fallback_b else acc_b
+                _prev_acc_a = ps.accuracy_a if ps.accuracy_a is not None else _cur_acc_a
+                _prev_acc_b = ps.accuracy_b if ps.accuracy_b is not None else _cur_acc_b
                 _tick_noise_budget = (
-                    (_prev_acc_a or 0.0) + (_prev_acc_b or 0.0) + (acc_a or 0.0) + (acc_b or 0.0)
+                    (_prev_acc_a or 0.0)
+                    + (_prev_acc_b or 0.0)
+                    + (_cur_acc_a or 0.0)
+                    + (_cur_acc_b or 0.0)
                 )
                 _stationary_threshold = max(
                     STATIONARY_THRESHOLD_MIN_M,
@@ -1051,19 +1070,14 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         #     >= DIRECTION_MIN_INTERVAL_S always sets a value; a good-interval hold-expiry
         #     commits here too). Covers the normal path and the "commit immediately" exemption.
         #   - direction_teleport_rejected: intentionally clears to None (fresh baseline next tick).
-        #   - has_new_fix AND a zone-fallback side: a real fix where no GPS motion delta can be
-        #     derived (one side is a scanner/zone centroid). Main cleared the stale GPS
-        #     direction on this tick; keep that so a pair that arrives home does not DISPLAY a
-        #     frozen "approaching / N km/h" for the whole dwell.
+        #   - the fallback flags changed (GPS <-> scanner zone centre): no motion delta can be
+        #     derived on that tick. Clear the stale verdict so a pair that arrives home does not
+        #     DISPLAY a frozen "approaching / N km/h" for the whole dwell.
         # Deliberately NOT written on: a too-short rapid-fix pair (hold the last direction like a
         # timer tick — including a sub-5s hold-expiry, which must NOT clobber to None), and a
         # fix-less timer tick. `hold_just_expired` is intentionally absent: a good-interval expiry
         # already has direction set (→ `direction is not None`); a sub-5s expiry must hold.
-        if (
-            direction is not None
-            or direction_teleport_rejected
-            or (has_new_fix and (zone_fallback_a or zone_fallback_b))
-        ):
+        if direction is not None or direction_teleport_rejected or _fallback_changed:
             ps.direction = direction
             ps.closing_speed_kmh = closing_speed_kmh
             ps.eta_minutes = eta_minutes
@@ -1079,6 +1093,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # prev_distance_m (keeps the hysteresis reset points in sync).
         if zone_fallback_a or zone_fallback_b or direction_teleport_rejected:
             ps.prev_distance_m = None
+        # Both sides zone-centre: nothing to measure. With exactly one scanner side the
+        # baseline is kept (fixed point; flag changes are handled up front).
+        if (zone_fallback_a and zone_fallback_b) or direction_teleport_rejected:
             ps.last_fix_distance_m = None
             ps.last_fix_time = None
             ps.direction_candidate = None
@@ -1210,7 +1227,8 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                         )
                 ps.prev_calc_time = now
                 # K15: not when the distance is a zone-centroid value (zone fallback) or a
-                # rejected teleport — the null-out above must survive the hold.
+                # rejected teleport — the null-out above must survive the hold. With one scanner
+                # side the pre-hold last_fix_* baseline is kept as is (flags checked up front).
                 if not (zone_fallback_a or zone_fallback_b or direction_teleport_rejected):
                     ps.prev_distance_m = dist_m
                     # F1: advance the direction baseline during hold too, so the expiry tick

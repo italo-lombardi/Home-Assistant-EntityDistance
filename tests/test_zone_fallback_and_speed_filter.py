@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import State
+import pytest
 
 from custom_components.entity_distance.coordinator import (
     _find_zone_by_name,
@@ -1074,3 +1075,161 @@ class TestZoneZonePair:
         ):
             coord._calc_pair(ps, zone_a.entity_id, zone_b.entity_id, now, set())
         assert coord._resync_holding[k] is False
+
+
+# ---------------------------------------------------------------------------
+# ED-B12: exactly one side is a scanner zone-fallback -> that side is a fixed point
+# ---------------------------------------------------------------------------
+
+
+class TestOneSideZoneFallbackDirection:
+    """Alice is home via a presence scanner (no lat/lon, zone centre), Bob drives toward home."""
+
+    _SCANNER = State("person.alice", "home", {})
+
+    def _setup(self, radius=100.0):
+        self.zone = make_zone_state("zone.home", 51.5, -0.1, radius=radius)
+        self.alice = self._SCANNER
+        hass = _make_hass(zone_states=[self.zone])
+        coord = _make_coord_coordinator(
+            entities=["person.alice", "device_tracker.bob"],
+            entry_threshold_m=500.0,
+            exit_threshold_m=500.0,
+            hass=hass,
+        )
+        ps = coord._pair_states[pair_key("person.alice", "device_tracker.bob")]
+        return coord, ps, datetime.now().astimezone()
+
+    def _tick(self, coord, ps, t, bob_dist_m, alice=None, pending=("device_tracker.bob",)):
+        bob = make_state(
+            "device_tracker.bob",
+            51.5 + bob_dist_m / 111_195.0,
+            -0.1,
+            accuracy=10,
+            domain="device_tracker",
+        )
+        alice = alice or self.alice
+        states = {"person.alice": alice, "zone.home": self.zone, "device_tracker.bob": bob}
+        coord.hass.states.get.side_effect = states.get
+        return coord._calc_pair(ps, ps.entity_a_id, ps.entity_b_id, t, set(pending))
+
+    def test_scanner_home_person_gets_direction_speed_eta(self):
+        coord, ps, t0 = self._setup()
+        first = self._tick(coord, ps, t0, 5000.0)
+        assert first.direction is None  # first fix only seeds the baseline
+        for i, d in enumerate([4000.0, 3000.0, 2000.0, 1000.0], start=1):
+            r = self._tick(coord, ps, t0 + timedelta(minutes=2 * i), d)
+            assert r.direction == "approaching"
+            assert r.closing_speed_kmh == pytest.approx(30.0 - 0.6, abs=1.5)
+            assert r.eta_minutes is not None and r.eta_minutes > 0
+        # driving away is diverging
+        r = self._tick(coord, ps, t0 + timedelta(minutes=10), 2000.0)
+        assert r.direction == "diverging"
+
+    def test_fixless_tick_holds_direction(self):
+        coord, ps, t0 = self._setup()
+        self._tick(coord, ps, t0, 5000.0)
+        self._tick(coord, ps, t0 + timedelta(minutes=2), 4000.0)
+        r = self._tick(coord, ps, t0 + timedelta(minutes=3), 4000.0, pending=())
+        assert r.direction == "approaching"
+
+    def test_scanner_radius_is_not_gps_noise(self):
+        # A 100 m move must register as a move even though the scanner zone radius is 200 m:
+        # the scanner side is a fixed point, its radius is not measurement noise.
+        coord, ps, t0 = self._setup(radius=200.0)
+        self._tick(coord, ps, t0, 5000.0)
+        r = self._tick(coord, ps, t0 + timedelta(minutes=2), 4900.0)
+        assert r.direction == "approaching"
+
+    def test_hysteresis_still_requires_two_fixes_for_marginal_move(self):
+        coord, ps, t0 = self._setup()
+        self._tick(coord, ps, t0, 5000.0)
+        r1 = self._tick(coord, ps, t0 + timedelta(minutes=2), 4960.0)  # 40 m: marginal
+        assert r1.direction == "stationary"
+        r2 = self._tick(coord, ps, t0 + timedelta(minutes=4), 4920.0)
+        assert r2.direction == "approaching"
+
+    def test_gps_to_scanner_switch_restarts_baseline_without_fake_direction(self):
+        # Alice has real GPS at the zone centre, then drops to the scanner: the coordinates
+        # swap between a GPS fix and the zone centre, which must not look like movement.
+        coord, ps, t0 = self._setup()
+        gps_alice = make_state("person.alice", 51.5003, -0.1, accuracy=10)
+        self._tick(coord, ps, t0, 5000.0, alice=gps_alice)
+        self._tick(coord, ps, t0 + timedelta(minutes=2), 5000.0, alice=gps_alice)
+        ps.direction = "approaching"  # stale verdict from the GPS era
+        r = self._tick(coord, ps, t0 + timedelta(minutes=4), 5000.0, pending=("person.alice",))
+        assert r.direction is None  # flags changed: no direction for that tick
+        assert ps.last_fix_time == t0 + timedelta(minutes=4)  # baseline restarted
+        r = self._tick(coord, ps, t0 + timedelta(minutes=6), 4000.0)
+        assert r.direction == "approaching"
+
+    def test_scanner_to_gps_switch_no_false_direction(self):
+        coord, ps, t0 = self._setup()
+        self._tick(coord, ps, t0, 5000.0)
+        self._tick(coord, ps, t0 + timedelta(minutes=2), 4000.0)
+        # Alice gets a GPS fix 1.5 km from the zone centre: distance jumps by km, not a drive
+        gps_alice = make_state("person.alice", 51.5 + 1500 / 111_195.0, -0.1, accuracy=10)
+        r = self._tick(
+            coord, ps, t0 + timedelta(minutes=4), 4000.0, alice=gps_alice, pending=("person.alice",)
+        )
+        assert r.direction is None
+        assert ps.direction_candidate is None
+
+    def test_timer_tick_flag_switch_resets_baseline_next_fix_seeds(self):
+        coord, ps, t0 = self._setup()
+        gps_alice = make_state("person.alice", 51.5003, -0.1, accuracy=10)
+        self._tick(coord, ps, t0, 5000.0, alice=gps_alice)
+        self._tick(coord, ps, t0 + timedelta(minutes=2), 5000.0, alice=gps_alice)
+        self._tick(coord, ps, t0 + timedelta(minutes=3), 5000.0, pending=())
+        assert ps.last_fix_time is None  # baseline dropped, no fix to re-seed it yet
+        r = self._tick(coord, ps, t0 + timedelta(minutes=4), 4000.0)
+        assert r.direction is None  # this fix seeds
+        r = self._tick(coord, ps, t0 + timedelta(minutes=6), 3000.0)
+        assert r.direction == "approaching"
+
+    def test_both_sides_scanner_stays_stationary(self):
+        zone = make_zone_state("zone.home", 51.5, -0.1, radius=100.0)
+        hass = _make_hass(zone_states=[zone])
+        coord = _make_coord_coordinator(entities=["person.alice", "person.bob"], hass=hass)
+        ps = coord._pair_states[pair_key("person.alice", "person.bob")]
+        states = {
+            "person.alice": State("person.alice", "home", {}),
+            "person.bob": State("person.bob", "home", {}),
+            "zone.home": zone,
+        }
+        coord.hass.states.get.side_effect = states.get
+        t0 = datetime.now().astimezone()
+        for i in range(3):
+            r = coord._calc_pair(
+                ps,
+                ps.entity_a_id,
+                ps.entity_b_id,
+                t0 + timedelta(minutes=2 * i),
+                {"person.alice"},
+            )
+            assert r.direction == "stationary"
+            assert r.closing_speed_kmh == 0.0
+        assert ps.last_fix_distance_m is None
+
+    def test_scanner_pair_teleport_still_rejected_for_direction(self):
+        coord, ps, t0 = self._setup()
+        self._tick(coord, ps, t0, 5000.0)
+        r = self._tick(coord, ps, t0 + timedelta(minutes=1), 400_000.0)
+        assert r.direction is None
+        assert ps.last_fix_distance_m is None
+
+    def test_resync_hold_expiry_keeps_scanner_baseline_and_commits_direction(self):
+        # K15 interplay: the hold must not re-seed the baseline with a zone-centre distance,
+        # and the expiry tick measures the real move over the silence against the old baseline.
+        coord, ps, t0 = self._setup()
+        coord._resync_silence_s = 600.0
+        coord._resync_hold_s = 60.0
+        k = pair_key("person.alice", "device_tracker.bob")
+        seed = self._tick(coord, ps, t0, 5000.0).distance_m
+        ps.last_update_a = ps.last_update_b = t0
+        self._tick(coord, ps, t0 + timedelta(minutes=11), 5000.0, pending=())  # hold arms
+        assert coord._resync_holding[k] is True
+        assert ps.last_fix_distance_m == seed  # not re-seeded during the hold
+        r = self._tick(coord, ps, t0 + timedelta(minutes=12, seconds=30), 3000.0, pending=())
+        assert coord._resync_holding[k] is False
+        assert r.direction == "approaching"

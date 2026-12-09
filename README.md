@@ -35,7 +35,7 @@ Track the distance between any two or more entities — people, devices, or zone
 - **Direction Level sensor** — numeric direction: -1 approaching, 0 stationary, 1 diverging
 - **GPS accuracy filter** — a fix with poor accuracy invalidates the pair like a signal loss (default limit 300 m, tolerates normal mobile GPS noise)
 - **Speed filter** — treat physically implausible location jumps as invalid until they become plausible; accuracy-adjusted to ignore GPS bounce in same vehicle
-- **HA 2026.7 compatible** — sensors stay valid when a person is home via WiFi/BT presence scanner (zone coordinate fallback)
+- **HA 2026.7 compatible** — sensors stay valid when a person is home via WiFi/BT presence scanner (zone coordinate fallback); direction, approach speed and ETA still work for a partner approaching them
 - **Reliability tracking** — require a minimum number of location updates within a fixed 30-minute window before the 'In Proximity' sensor turns ON
 - **Diagnostic sensors** — GPS accuracy, last update, update count (last 30 min) per tracked entity
 - **Refresh button** — force immediate mobile app location update
@@ -313,6 +313,8 @@ To suppress indoor GPS flicker, a move only counts as Approaching/Diverging once
 
 A move implying more than the speed limit (default 1000 km/h) is treated as a GPS teleport: Direction, Approach Speed and ETA go `unknown` for that fix and the baseline restarts. When **both** sides of a pair are in a zone (e.g. everyone home), there is no relative motion to measure, so Direction reports **Stationary** and Approach Speed `0` rather than unknown.
 
+When **exactly one** side is home via a presence scanner (WiFi/BT, no GPS coordinates — the position is the zone centre), that side is treated as a fixed point: Direction, Approach Speed and ETA work against the other side's GPS, so "someone is driving toward a person who is home" is tracked normally. If a side switches between GPS and scanner (the coordinates jump between a GPS fix and the zone centre), the baseline restarts and Direction stays `unknown` for that update.
+
 ### Approach Speed
 
 ```
@@ -566,7 +568,7 @@ resources:
 Zones (`zone.*`) are supported as either entity in a pair:
 
 - Zones use `latitude`/`longitude` attributes and are fixed points — the GPS accuracy filter does not apply to the zone itself, but the speed filter still checks the other entity's jumps against the zone centre (a person's GPS teleport is rejected)
-- Person-to-zone: direction and ETA work normally
+- Person-to-zone: direction and ETA work normally (a person at home via a presence scanner counts as a fixed point at the zone centre, so a partner approaching them gets direction and ETA too; the speed filter is skipped for that scanner side because it has no GPS fix)
 - Zone-to-zone: distance is static, so only the Distance, Proximity Zone, Proximity Zone Number, Altitude, Elevation Difference and Settings sensors (plus the In Proximity, Reliable, Same Altitude and zone bucket binary sensors) are created — no Direction, Approach Speed, ETA, Same Zone or Approaching
 
 > Movement below the per-fix noise threshold (15 m minimum, rising with GPS accuracy) between updates is classified as stationary — see [Direction](#direction).

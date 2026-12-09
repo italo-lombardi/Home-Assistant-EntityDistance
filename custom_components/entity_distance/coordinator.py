@@ -922,7 +922,39 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # looked too small to leave stationary. Spanning the true inter-fix interval
             # fixes both the speed and the direction.
             delta_m = dist_m - ps.last_fix_distance_m
-            delta_s = max(0.0, (now - ps.last_fix_time).total_seconds())
+            # The pair distance only moves when the MOVING device reports, but last_fix_time
+            # is re-stamped by a fix of EITHER device. A device silent for minutes whose
+            # first fix follows the other one's ~0-delta fix would otherwise carry its whole
+            # gap's displacement over a few seconds (observed 332 km/h for a real 26 km/h).
+            # Same per-device silence correction as the K12 speed filter below: measure from
+            # the older of the baseline and the pending device's previous arrival.
+            delta_s = max(
+                0.0,
+                (
+                    now
+                    - min(
+                        [ps.last_fix_time]
+                        + [
+                            pu
+                            for pu, e in (
+                                (ps.prev_update_a, entity_a),
+                                (ps.prev_update_b, entity_b),
+                            )
+                            if pu is not None and e in pending
+                        ]
+                    )
+                ).total_seconds(),
+            )
+            # First fix of a device after a restart (prev_update is transient) while the
+            # OTHER device already seeded the baseline: its silence is unknown, so the
+            # displacement cannot be turned into a speed. Direction stays; speed/ETA unknown.
+            _speed_unknown = any(
+                e in pending and not z and pu is None and other is not None
+                for pu, e, z, other in (
+                    (ps.prev_update_a, entity_a, is_zone_a, ps.last_update_b),
+                    (ps.prev_update_b, entity_b, is_zone_b, ps.last_update_a),
+                )
+            )
 
             # F5: ignore a too-short real-fix interval. Two genuine fixes a second or two
             # apart (rapid trackers / debounce=0) usually carry a GPS position jump that,
@@ -1028,13 +1060,13 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 # same per-tick noise budget the stationary threshold uses, floor at 0.
                 if direction == DIRECTION_STATIONARY:
                     closing_speed_kmh = 0.0
-                else:
+                elif not _speed_unknown:
                     _adjusted_delta_m = max(0.0, abs(delta_m) - _tick_noise_budget)
                     closing_speed_kmh = _adjusted_delta_m / delta_s * 3.6
-                if direction == DIRECTION_APPROACHING and closing_speed_kmh > 0:
-                    closing_speed_m_per_s = closing_speed_kmh / 3.6
-                    eta_minutes = dist_m / closing_speed_m_per_s / 60
-                    eta_minutes = min(eta_minutes, 1440.0)
+                    if direction == DIRECTION_APPROACHING and closing_speed_kmh > 0:
+                        closing_speed_m_per_s = closing_speed_kmh / 3.6
+                        eta_minutes = dist_m / closing_speed_m_per_s / 60
+                        eta_minutes = min(eta_minutes, 1440.0)
 
         # Both sides zone-based (e.g. everyone home) with no motion measured: the
         # pair is genuinely stationary relative to each other. Report stationary/0

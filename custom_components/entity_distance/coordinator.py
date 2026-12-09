@@ -332,6 +332,10 @@ def _extract_vertical_accuracy(state: State) -> float | None:
     return val
 
 
+def _iso(dt: datetime | None) -> str | None:
+    return dt.isoformat() if dt else None
+
+
 def calc_bucket(distance_m: float, thresholds: dict[str, float]) -> str:
     for bucket, threshold in thresholds.items():
         if distance_m <= threshold:
@@ -1506,7 +1510,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         if self._unloaded or self.hass.is_stopping:
             return
         payload: dict = {}
-        saved_at = dt_util.now().isoformat()
+        now = dt_util.now()
         for k, ps in self._pair_states.items():
             today = ps.today_reset_date
             payload[f"{k[0]}__{k[1]}"] = {
@@ -1524,8 +1528,10 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 ),
                 "proximity_since": (ps.proximity_since.isoformat() if ps.proximity_since else None),
                 "prev_calc_time": (ps.prev_calc_time.isoformat() if ps.prev_calc_time else None),
-                # Age of the display values below: load skips them once older than grace.
-                "saved_at": saved_at,
+                # When the display values below were last valid (not the save time, which
+                # would hide hours of staleness): load skips them once older than grace.
+                # Invalid pair: stale_since is the moment signal was lost.
+                "display_valid_at": _iso(now if ps.data_valid else ps.stale_since),
                 # Persist last-known display values so sensors show them immediately
                 # after restart (inside a grace window) instead of unknown until the
                 # first live tick rebuilds them.
@@ -1626,12 +1632,16 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 # is still offline at boot, the stale value is shown for at most
                 # GRACE_WINDOW_S and then honestly goes unknown, instead of lingering
                 # indefinitely until the first live tick. A good first tick clears it.
-                # Values older than the grace window are not shown as current (old stores
-                # without saved_at keep the previous behaviour).
-                saved_at_str = blob.get("saved_at")
-                display_too_old = bool(saved_at_str) and (
-                    (now_load - datetime.fromisoformat(saved_at_str)).total_seconds()
-                    > self._grace_window_s
+                # Values older than the grace window are not shown as current. Age =
+                # display_valid_at; stores from 0.5.0-beta.1 only have saved_at (save time);
+                # older stores have neither and keep the previous behaviour (stamped now_load).
+                stamp = blob.get("display_valid_at", blob.get("saved_at"))
+                unstamped = "display_valid_at" not in blob and "saved_at" not in blob
+                valid_at = (
+                    datetime.fromisoformat(stamp) if stamp else (now_load if unstamped else None)
+                )
+                display_too_old = not unstamped and (
+                    valid_at is None or (now_load - valid_at).total_seconds() > self._grace_window_s
                 )
                 stored_distance = None if display_too_old else blob.get("distance_m")
                 if stored_distance is not None:
@@ -1643,7 +1653,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     eta = blob.get("eta_minutes")
                     ps.eta_minutes = float(eta) if eta is not None else None
                     ps.last_proximity = bool(blob.get("last_proximity", False))
-                    ps.stale_since = now_load
+                    # Grace counts from when the values were last valid, so repeated
+                    # restarts cannot keep re-extending the display of one old value.
+                    ps.stale_since = valid_at
                     alt_a_raw = blob.get("altitude_a_m")
                     ps.altitude_a_m = float(alt_a_raw) if alt_a_raw is not None else None
                     alt_b_raw = blob.get("altitude_b_m")

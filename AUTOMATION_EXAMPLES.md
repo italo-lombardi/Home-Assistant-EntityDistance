@@ -1,9 +1,11 @@
 # Automation Examples — Entity Distance
 
 Practical automations built on the sensors this integration creates. Entity IDs
-below use placeholder pair names like `alice_bob` — replace with your own
-(the pair ID is your two entities joined by `_`, e.g. `person_alice` &
-`zone_home` → `..._alice_home_...`).
+below use placeholder pair names like `alice_bob` — replace with your own.
+The pair ID comes from the pair's device name: the friendly names of the two
+entities (ordered person, device_tracker, zone, then sensor) joined by ` & `
+and slugified, e.g. "Alice" & "Home" → `alice_home`. Check the real IDs under
+**Settings → Devices & Services → Entities**.
 
 Per-pair sensors referenced here:
 
@@ -138,14 +140,16 @@ automation:
 
 ## 7. Group-level: anyone home
 
-For a group config (3+ entities), the group device exposes aggregate sensors.
+For a group config (3+ entities), the group device exposes aggregate sensors. The group
+ID is `entity_distance_` + the friendly names of all entities joined by `&` and
+slugified + the sensor name.
 
 ```yaml
 automation:
   - alias: "Someone arrived home"
     trigger:
       - platform: state
-        entity_id: binary_sensor.entity_distance_family_any_in_proximity
+        entity_id: binary_sensor.entity_distance_alice_bob_carol_any_in_proximity  # replace with your group's real ID
         to: "on"
     action:
       - service: light.turn_on
@@ -182,7 +186,7 @@ automation:
         data:
           message: >
             Bob is {{ states('sensor.alice_bob_elevation_difference') | float | abs | round(0) }} m
-            {{ 'above' if states('sensor.alice_bob_elevation_difference') | float < 0 else 'below' }} you.
+            {{ 'below' if states('sensor.alice_bob_elevation_difference') | float < 0 else 'above' }} you.
 ```
 
 ## 9. Notify when two people reach the same floor
@@ -286,7 +290,7 @@ automation:
     action:
       - service: notify.mobile_app_bob
         data:
-          message: "Alice is driving — ETA {{ states('sensor.alice_bob_eta') | round(0) }} min."
+          message: "Alice is driving — ETA {{ states('sensor.alice_bob_estimated_arrival_time') | float(0) | round(0) }} min."
 ```
 
 ## 13. Alert when GPS fix quality is poor before acting on altitude
@@ -363,7 +367,9 @@ automation:
         entity_id: sensor.alice_bob_today_proximity_time
         above: 60          # minutes
     condition:
-      # Don't re-fire after midnight reset resets the counter
+      # Quiet hours: only notify between 08:00 and 22:00 (a crossing outside this
+      # window is skipped for the day). The trigger itself fires once per upward
+      # crossing; the counter resets to 0 at midnight.
       - condition: time
         after: "08:00:00"
         before: "22:00:00"

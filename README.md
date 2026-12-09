@@ -20,23 +20,23 @@ Track the distance between any two or more entities — people, devices, or zone
 
 - **Person-to-person, person-to-zone, device-to-zone, zone-to-zone** — any combination of `person`, `device_tracker`, `sensor`, or `zone` entities
 - **Group tracking** — select 2–5 entities; all pairwise distances are tracked under one config entry (2 entities = 1 pair, 3 = 3 pairs, 4 = 6 pairs, 5 = 10 pairs)
-- **Group sensors** — for 3+ entities: Min Distance, Any In Proximity, All In Proximity, Settings
-- **36 sensors per pair** — distance, proximity zone, proximity zone level, proximity duration, proximity rate, proximity tracking started, last seen together, today proximity time, direction, direction level, closing speed, ETA, today zone times, GPS accuracy, GPS speed, GPS heading, GPS vertical accuracy, last update, update count, entity state, today unaccounted time, altitude (per entity where applicable)
+- **Group sensors** — Settings for every group; for 3+ entities also Min Distance, Any In Proximity, All In Proximity
+- **36 sensors per pair** — distance, proximity zone, proximity zone number, proximity duration, proximity rate, proximity tracking started, last seen together, today proximity time, direction, direction level, approach speed, ETA, today zone times, GPS accuracy, GPS speed, GPS heading, GPS vertical accuracy, last update, update count, entity state, today unaccounted time, altitude (per entity where applicable)
 - **Proximity binary sensor** — ON when distance ≤ zone boundary, OFF when distance > zone boundary (strict, no hysteresis gap)
 - **Same Zone binary sensor** — ON when both entities share the same named zone, OFF otherwise (never `unknown`)
-- **Same Altitude binary sensor** — ON when absolute altitude difference ≤ threshold (default 5 m), `unknown` when either entity lacks altitude data (missing, or a no-vertical-fix `altitude: 0.0` with no valid vertical accuracy)
+- **Same Altitude binary sensor** — ON when absolute altitude difference ≤ threshold (default 5 m), `unknown` when either entity lacks altitude data (missing, or a no-vertical-fix `altitude: 0.0` with no valid vertical accuracy) or the pair is farther apart than the proximity zone distance
 - **Reliable binary sensor** — ON when both entities have enough recent GPS fixes to meet the reliability threshold
 - **Zone bucket binary sensors** — one per zone (Very Near, Near, Medium, Far, Very Far): ON while the pair's distance falls in that zone
 - **Direction of travel** — approaching, diverging, or stationary
 - **ETA** — estimated minutes until together, only when approaching
-- **Closing speed** — convergence rate in km/h
+- **Approach speed** — convergence rate in km/h
 - **Today proximity time** — total minutes together today, resets at midnight
 - **Today zone times** — minutes spent in each proximity zone today (Very Near, Near, Medium, Far, Very Far)
 - **Direction Level sensor** — numeric direction: -1 approaching, 0 stationary, 1 diverging
-- **GPS accuracy filter** — reject updates with poor GPS fix quality (default 300 m, tolerates normal mobile GPS noise)
-- **Speed filter** — reject physically implausible location jumps; accuracy-adjusted to ignore GPS bounce in same vehicle
+- **GPS accuracy filter** — a fix with poor accuracy invalidates the pair like a signal loss (default limit 300 m, tolerates normal mobile GPS noise)
+- **Speed filter** — treat physically implausible location jumps as invalid until they become plausible; accuracy-adjusted to ignore GPS bounce in same vehicle
 - **HA 2026.7 compatible** — sensors stay valid when a person is home via WiFi/BT presence scanner (zone coordinate fallback)
-- **Reliability tracking** — require consistent updates before the 'In Proximity' sensor turns ON
+- **Reliability tracking** — require a minimum number of location updates within a fixed 30-minute window before the 'In Proximity' sensor turns ON
 - **Diagnostic sensors** — GPS accuracy, last update, update count (last 30 min) per tracked entity
 - **Refresh button** — force immediate mobile app location update
 - **Reset proximity duration button** — zero the cumulative proximity-duration counter and start a fresh count
@@ -103,14 +103,15 @@ Only shown when "Configure advanced filters" is enabled in Step 2.
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| Max GPS error radius (m) | 300 | Maximum GPS uncertainty radius. Updates with worse accuracy are ignored. Set to 0 to accept all updates |
+| Max GPS error radius (m) | 300 | Maximum GPS uncertainty radius. A fix with worse accuracy is treated like a signal loss: the pair is marked invalid, its open proximity session closes, and the display grace window starts (see [Signal loss & grace window](#signal-loss--grace-window)). Set to 0 to accept all updates |
 | Wait before reacting (s) | 0 | Wait this many seconds after a location update before recalculating. Reduces rapid toggling on bouncy GPS. 0 = instant |
 | Display grace window (s) | 900 | How long to show last-known sensor values after GPS signal is lost before reporting unknown. Range: 60–3600 s |
-| Max speed filter (km/h) | 1000 | Treat location updates that imply movement faster than this speed as invalid — catches GPS teleport jumps. Speed is measured from the last time the pair distance moved beyond GPS noise, so a phone that reports rarely is not penalised; a rejected position is re-checked on every update and accepted once it becomes physically plausible (0 = off) |
-| Only trigger when data is reliable | Off | Require several consistent updates before turning the 'In Proximity' sensor ON |
-| Consecutive updates required for reliability | 3 | Consecutive updates required before data is considered reliable |
+| Max speed filter (km/h) | 1000 | Treat location updates that imply movement faster than this speed as invalid (handled like a signal loss, see above) — catches GPS teleport jumps. Speed is measured from the last time the pair distance moved beyond GPS noise, so a phone that reports rarely is not penalised; a rejected position is re-checked on every update and accepted once it becomes physically plausible. 0 = location filter off; direction, approach speed and ETA still ignore jumps above 1000 km/h |
+| Only trigger when data is reliable | Off | Require enough location updates (see below) before turning the 'In Proximity' sensor ON |
+| Consecutive updates required for reliability | 3 | Number of location updates each tracked entity must send within the current fixed 30-minute window before data is considered reliable. This is a plain count per window — updates are not checked for being consecutive or consistent with each other. The count restarts when a window ends, so a slow tracker can drop back to unreliable at a window boundary until it has sent that many updates again |
 | GPS silence before freeze (s) | 600 | If all tracked entities stop sending GPS updates for this long, proximity state is frozen. Range: 60–3600 s |
 | Proximity freeze duration (s) | 60 | How long to hold proximity state frozen after GPS silence is detected. Range: 0–300 s |
+| Max vertical GPS error (m) | 0 (off) | When above 0, a GPS altitude is dropped (altitude sensors show `unknown`) if the device's vertical GPS error exceeds this value. Does not apply to the HA instance elevation used as the `home` fallback. Range: 0–500 m |
 | Same altitude threshold (m) | 5 | Maximum altitude difference for the Same Altitude binary sensor to turn ON. 0 = exact same altitude only. Range: 0–100 m |
 
 ![Config flow step 3 — advanced filters](assets/screenshots/config_flow_step3_advanced_filters.png)
@@ -121,11 +122,11 @@ All settings can be changed after setup via **Configure** on the integration car
 
 ## Entities
 
-Each configured group creates one HA device (the group) with per-pair sub-devices. A 2-entity group creates 47 entities (36 sensors + 9 binary sensors + 2 buttons). A 3-entity group creates 138 pair entities + 4 group sensors.
+Each configured group creates one HA device (the group) with per-pair sub-devices. A person/device pair creates 46 entities (36 sensors + 10 binary sensors). A 2-entity group therefore creates 49 entities (46 + 1 group Settings sensor + 2 buttons). A 3-entity group creates 138 pair entities + 4 group sensors + 2 buttons. Pairs involving a zone have fewer (no GPS speed, heading or vertical accuracy sensors for person-zone pairs; zone-zone pairs only get the sensors listed under [Zone Support](#zone-support)).
 
 | Group size | Pairs | Total entities (approx) |
 |-----------|-------|------------------------|
-| 2 | 1 | 47 |
+| 2 | 1 | 46 + 1 group + 2 buttons = 49 |
 | 3 | 3 | 138 + 4 group + 2 buttons |
 | 4 | 6 | 276 + 4 group + 2 buttons |
 | 5 | 10 | 460 + 4 group + 2 buttons |
@@ -136,9 +137,9 @@ Each configured group creates one HA device (the group) with per-pair sub-device
 |--------|-------------|--------------|
 | Distance | Distance between entities in meters | `distance` |
 | Proximity Zone | Very Near / Near / Medium / Far / Very Far | `enum` |
-| Proximity Zone Number | Numeric zone level: 1 (Very Near) to 5 (Very Far) | — |
+| Proximity Zone Number | Numeric zone number: 1 (Very Near) to 5 (Very Far) | — |
 | Proximity Duration | Total time entities have been within proximity distance — live, includes the current open session | `duration` |
-| Proximity Tracking Started | Timestamp when tracking began for this pair (set once) | `timestamp` |
+| Proximity Tracking Started | Timestamp when tracking began for this pair (set at first setup; re-stamped by the Reset Proximity Duration button) | `timestamp` |
 | Proximity Rate | Percentage of tracked time spent in proximity | `%` |
 | Last Seen Together | Timestamp of the most recent moment the pair was in proximity. Updated on every in-proximity tick, so it reads "just now" / seconds ago while together; holds the last proximity timestamp after separation. `unknown` if the pair has never been in proximity. | `timestamp` |
 | Today Proximity Time | Total minutes together today — resets at midnight | `duration` |
@@ -149,7 +150,7 @@ Each configured group creates one HA device (the group) with per-pair sub-device
 | Today Very Far Time | Minutes spent Very Far today | `duration` |
 | Direction | Approaching / Diverging / Stationary | `enum` |
 | Direction Level | Numeric direction: -1 approaching, 0 stationary, 1 diverging | — |
-| Closing Speed | Convergence or separation rate in km/h — shown as "Approach speed" when approaching, "Diverging speed" when separating | `speed` |
+| Approach Speed | Convergence or separation rate in km/h (`sensor.<pair>_approach_speed`); the cards label it "Diverging speed" when the pair is separating. See [Approach Speed](#approach-speed) | `speed` |
 | Estimated Arrival Time | Minutes until together (only when approaching) | `duration` |
 | GPS Accuracy (Name A) | GPS fix accuracy of entity A in meters | `distance` |
 | GPS Accuracy (Name B) | GPS fix accuracy of entity B in meters | `distance` |
@@ -164,14 +165,14 @@ Each configured group creates one HA device (the group) with per-pair sub-device
 | Elevation Difference | Signed altitude difference B−A in metres. Positive = B is higher. Includes `altitude_a_m`, `altitude_b_m`, and `altitude_threshold_m` attributes | — |
 | Last Update (Name A) | Timestamp of last location change for entity A | `timestamp` |
 | Last Update (Name B) | Timestamp of last location change for entity B | `timestamp` |
-| Update Count (Name A) | Location updates in the last 30 minutes for entity A | — |
-| Update Count (Name B) | Location updates in the last 30 minutes for entity B | — |
-| State (Name A) | Current state of entity A (e.g. home, away, zone name) | — |
-| State (Name B) | Current state of entity B (e.g. home, away, zone name) | — |
+| Update Count Last N min (Name A) | Location updates in the current N-minute window (N = 30 by default) for entity A | — |
+| Update Count Last N min (Name B) | Location updates in the current N-minute window for entity B | — |
+| State (Name A) | State of entity A (e.g. home, not_home, zone name). `unavailable` once the pair is invalid and outside the display grace window. See [State](#state-entity-a--b) | — |
+| State (Name B) | State of entity B — same rules as State (Name A) | — |
 | Today Unaccounted Time | Today's elapsed minutes minus sum of bucket times — captures HA-down windows, invalid GPS, and pre-setup time on install day | `duration` |
 | Settings | Diagnostic snapshot: proximity threshold, zone boundaries, debounce. State: `proximity ≤ Xm (zone) · zones vn/n/m/f · debounce Xs`. Full config in attributes; the per-pair sensor also carries `entity_a` / `entity_b`, which the Lovelace cards use to discover pairs (it stays available when the distance sensor goes unavailable) | — |
 
-> GPS Accuracy, GPS Speed, GPS Heading, GPS Vertical Accuracy, Last Update, and Update Count are diagnostic sensors — collapsed by default in the HA UI.
+> GPS Accuracy, GPS Speed, GPS Heading, GPS Vertical Accuracy, Last Update, and Update Count are diagnostic sensors — they are enabled and recorded, and appear under the **Diagnostic** section of the device page (they are left out of auto-generated dashboards).
 
 ### Binary Sensors (per pair)
 
@@ -180,6 +181,7 @@ Each configured group creates one HA device (the group) with per-pair sub-device
 | In Proximity | ON when entities are within the selected proximity zone (or closer), OFF when distance > zone boundary | `presence` |
 | Same Zone | ON when both entities are in the same named zone (e.g. both `home`), OFF otherwise. Never `unknown` — when either side is `not_home` / `unknown` / `unavailable`, the pair is not in the same zone so the sensor is OFF | — |
 | Reliable | ON when both entities have enough recent GPS updates to meet the reliability threshold | — |
+| Approaching | ON while the pair's direction is Approaching, OFF otherwise; `unknown` when direction is unknown | — |
 | Same Altitude | ON when absolute altitude difference ≤ threshold (default 5 m) and entities are within the proximity zone distance. Unknown when altitude data is unavailable (missing, or `altitude: 0.0` with no valid vertical accuracy) or entities are farther apart than the proximity threshold. When an entity's state is `home` and GPS altitude is unavailable, the HA instance elevation (Settings → System → General) is used as a fallback. Registered for all pair types including zone pairs | — |
 | Very Near | ON while the pair's current distance falls in the Very Near zone | — |
 | Near | ON while the pair's current distance falls in the Near zone | — |
@@ -187,17 +189,19 @@ Each configured group creates one HA device (the group) with per-pair sub-device
 | Far | ON while the pair's current distance falls in the Far zone | — |
 | Very Far | ON while the pair's current distance falls in the Very Far zone | — |
 
-> `Same Zone` is not created for zone-zone pairs (always trivially true).
+> `Same Zone` and `Approaching` are not created for zone-zone pairs.
 
-> Altitude sensors and `Same Altitude` show `unknown` when GPS altitude is unavailable. A tracker reporting `altitude: 0.0` with no valid vertical accuracy is treated as a no-vertical-fix (2D-only) signature and dropped rather than read as a sea-level reading; a genuine `0.0` carrying a valid vertical accuracy is kept. For `person.*` entities, altitude and GPS speed/heading/vertical accuracy are automatically read from the active source device tracker — these sensors now work correctly for person entities without any extra config.
+> Altitude sensors show `unknown` when GPS altitude is unavailable, and `Same Altitude` also when the pair is outside the proximity zone distance. A tracker reporting `altitude: 0.0` with no valid vertical accuracy is treated as a no-vertical-fix (2D-only) signature and dropped rather than read as a sea-level reading; a genuine `0.0` carrying a valid vertical accuracy is kept. For `person.*` entities, altitude and GPS speed/heading/vertical accuracy are automatically read from the active source device tracker — these sensors now work correctly for person entities without any extra config.
 
-### Group Sensors (3+ entities only)
+### Group Sensors
+
+`Settings` exists for every group (including 2-entity groups); the others are only created for 3+ entities.
 
 | Entity | Description | Device Class |
 |--------|-------------|--------------|
-| Min Distance | Smallest distance across all pairs in the group | `distance` |
-| Any In Proximity | ON when any pair is in proximity | `presence` |
-| All In Proximity | ON when every pair is in proximity | `presence` |
+| Min Distance (3+ entities) | Smallest distance across all pairs in the group | `distance` |
+| Any In Proximity (3+ entities) | ON when any pair is in proximity | `presence` |
+| All In Proximity (3+ entities) | ON when every pair is in proximity | `presence` |
 | Settings | Diagnostic snapshot for the group: zone boundaries, proximity zone, debounce | — |
 
 ### Button
@@ -234,7 +238,7 @@ recorder:
       # Drop long-term stats + history for sensors you don't need charted:
       - sensor.alice_bob_today_proximity_time
       - sensor.alice_bob_proximity_duration
-    # Or exclude everything this integration produces:
+    # Or exclude all Today-time sensors (Today Proximity / Zone / Unaccounted Time):
     # entity_globs:
     #   - sensor.*_today_*_time
 ```
@@ -256,7 +260,7 @@ Default thresholds (configurable via **Configure** on the integration card):
 | Far | ≤ 20 km | 4 |
 | Very Far | > 20 km | 5 |
 
-The **Proximity Zone Level** sensor exposes the same information as a number (1–5), useful for automations that compare or threshold on zone level without working with strings.
+The **Proximity Zone Number** sensor exposes the same information as a number (1–5), useful for automations that compare or threshold on zone level without working with strings (`sensor.<pair>_proximity_zone_number`).
 
 ---
 
@@ -280,7 +284,7 @@ Reads the `altitude` attribute (metres, WGS-84) directly from each entity's sour
 
 ### GPS Speed, Heading & Vertical Accuracy
 
-These are **diagnostic sensors** (hidden by default in HA UI). They expose raw GPS telemetry from each entity's device tracker:
+These are **diagnostic sensors** (shown under the **Diagnostic** section of the device page, enabled by default). They expose raw GPS telemetry from each entity's device tracker:
 
 - **GPS Speed** — ground speed in km/h from the `speed` attribute. `unknown` when stationary or not reported. Home Assistant gives `speed` no unit, so the unit is handled automatically: Companion app trackers report m/s and are converted; for any other source (GPSLogger, Traccar, …) the unit is learned from the tracker's own movement (m/s vs km/h) after about 8 position updates while it travels, and the sensor stays `unknown` until then or if the unit can't be told apart (e.g. knots or mph). The unit is re-learned after a restart.
 - **GPS Heading** — compass bearing 0–360° (clockwise from North) from the `course` attribute. `unknown` when stationary or not reported.
@@ -294,21 +298,28 @@ These are **diagnostic sensors** (hidden by default in HA UI). They expose raw G
 
 ### Direction
 
-Requires at least two location updates. Compares current distance to previous distance:
+Direction compares the distance at the **last real GPS fix** with the distance at the current fix (not the previous 1-minute timer tick). Fixes less than 5 s apart are ignored — the interval keeps accumulating until a fix spans at least 5 s — and timer ticks without a new fix leave the last direction unchanged.
 
 - `|Δdistance| < noise_threshold` → **Stationary**
 - `Δdistance < 0` → **Approaching**
 - `Δdistance > 0` → **Diverging**
 
-The stationary threshold is computed per-tick from the actual GPS accuracy of both devices: `max(15 m, noise_budget × 0.15)` where `noise_budget` = sum of all four accuracy values (previous + current fix for each entity). Two phones with 10 m accuracy → threshold ~6 m → 40 m movement registers as Approaching. Two phones with 100 m accuracy → threshold ~60 m → GPS jitter is absorbed as Stationary. When **both** sides of a pair are in a zone (e.g. everyone home), there is no relative motion to measure, so Direction reports **Stationary** and Approach Speed `0` rather than unknown.
+The stationary threshold is computed per fix from the actual GPS accuracy of both devices: `max(15 m, noise_budget × 0.15)` where `noise_budget` = sum of all four accuracy values (previous + current fix for each entity). Two phones with 10 m accuracy → noise budget 40 m → threshold 15 m (the floor). Two phones with 100 m accuracy → noise budget 400 m → threshold 60 m → GPS jitter is absorbed as Stationary.
+
+To suppress indoor GPS flicker, a move only counts as Approaching/Diverging once it is confirmed:
+
+- a move of at least 4 × the threshold commits immediately (the 10 m accuracy example above: 60 m or more);
+- a smaller move must be seen on two consecutive fixes in the same direction; until then Direction stays Stationary (so a 40 m move at 10 m accuracy shows Stationary on the first fix and Approaching on the second).
+
+A move implying more than the speed limit (default 1000 km/h) is treated as a GPS teleport: Direction, Approach Speed and ETA go `unknown` for that fix and the baseline restarts. When **both** sides of a pair are in a zone (e.g. everyone home), there is no relative motion to measure, so Direction reports **Stationary** and Approach Speed `0` rather than unknown.
 
 ### Approach Speed
 
 ```
-closing_speed_km/h = |Δdistance_m / Δtime_s| × 3.6
+closing_speed_km/h = max(0, |Δdistance_m| − noise_budget_m) / Δtime_s × 3.6
 ```
 
-Available on any update where two prior positions exist. Nonzero even when diverging — represents the rate of separation.
+Computed per real GPS fix (Δ is measured against the previous real fix, at least 5 s earlier), using the same four-accuracy `noise_budget` as the direction threshold — so GPS jitter does not show up as speed. It is `0` when Direction is Stationary or the move is within the noise budget, and keeps its last value between fixes. It is also reported while diverging and then represents the rate of separation.
 
 ### Estimated Arrival Time (ETA)
 
@@ -316,11 +327,11 @@ Available on any update where two prior positions exist. Nonzero even when diver
 eta_minutes = current_distance_m / closing_speed_m/s / 60
 ```
 
-**Only populated when direction is Approaching and closing speed > 0.** `None` on the first update, when stationary, or when diverging. Assumes constant speed — no traffic or route awareness. The sensor also exposes an `eta_status` attribute (`approaching` / `not_approaching` / `stationary`) so a card can show why there is no ETA.
+**Only populated when direction is Approaching and closing speed > 0.** `None` on the first update, when stationary, or when diverging. Assumes constant speed — no traffic or route awareness. Values are capped at 1440 minutes (24 h), so a flat 1440 means "1 day or more" rather than a real estimate. The sensor also exposes an `eta_status` attribute (`approaching` / `not_approaching` / `stationary`) so a card can show why there is no ETA.
 
 ### Proximity Duration
 
-Accumulates time while `In Proximity` is ON. Each tick adds `now − prev_calc_time` to the running total. The current open session is included live. Displayed in minutes.
+Each completed proximity session (exit − entry) is added to a running total when the pair leaves proximity or becomes invalid. The sensor adds the currently open session live, so the value grows while `In Proximity` is ON. Displayed in minutes. (The per-tick accumulation below applies only to the Today counters.)
 
 ### Today Proximity Time / Today Zone Times
 
@@ -328,7 +339,7 @@ On each update, `elapsed = now − prev_calc_time` is added to the matching buck
 
 ### Update Count (Last 30 min)
 
-Rolling window counter. Increments by 1 on each location update for that entity. Resets to 1 when the window (1800 s) has elapsed since it last reset.
+Fixed-window counter (not a sliding window). The first update starts a 30-minute (1800 s) window; each further update for that entity inside the window adds 1, and the first update after the window has elapsed restarts the count at 1 and opens a new window. Any valid state change counts (including attribute-only updates), `unknown`/`unavailable` do not. Reliable is ON when both entities have at least the configured number of updates in their current window (zones always pass).
 
 ### In Proximity (Binary Sensor)
 
@@ -336,7 +347,7 @@ ON when `distance ≤ proximity zone boundary`, OFF when `distance > proximity z
 
 ### State (Entity A / B)
 
-Direct mirror of `hass.states[entity_id].state`. Returns whatever HA reports — `home`, `not_home`, a zone name, `unavailable`, etc. No computation; read-only.
+Mirrors `hass.states[entity_id].state` for person, device_tracker and sensor entities (`home`, `not_home`, a zone name, …). For `zone.*` entities the state is rewritten the way device trackers report it: `zone.home` → `home`, any other zone → its friendly name (instead of the occupant count). The sensor is `unavailable` once the pair is invalid and outside the display grace window, even if HA still reports a normal state for the entity.
 
 ### Today Unaccounted Time
 
@@ -378,7 +389,7 @@ waiting for the next GPS fix.
 | `entity_distance_enter_unreliable` | `binary_sensor.<pair>_in_proximity` `off → on` while `binary_sensor.<pair>_reliable` is `off` (e.g. as a `condition:`) |
 | `entity_distance_update` | `sensor.<pair>_distance` state change (or any per-pair sensor) |
 
-The `reliable` flag that used to ride in the event payload is now a dedicated `binary_sensor.<pair>_reliable` — on when both sides have submitted at least `min_updates_reliable` GPS fixes in the rolling window.
+The `reliable` flag that used to ride in the event payload is now a dedicated `binary_sensor.<pair>_reliable` — on when both sides have submitted at least `min_updates_reliable` location updates in the current fixed 30-minute window.
 
 ### Migrating an existing `entity_distance_*` automation
 
@@ -421,6 +432,8 @@ type: custom:entity-distance-pair-card
 slug: italo_home        # auto-detected from dropdown in the visual editor
 ```
 
+`slug` identifies the pair: it is the pair's Distance sensor entity_id without the `sensor.` prefix and the `_distance` suffix (e.g. `sensor.italo_home_distance` → `italo_home`). Find it under **Developer Tools → States**; the visual editor fills it in for you.
+
 **All options:**
 ```yaml
 type: custom:entity-distance-pair-card
@@ -443,6 +456,7 @@ show_unaccounted_time: false  # minutes today with no GPS data
 show_gps_accuracy: false
 show_last_update: false
 show_update_count: false      # update count last 30 min
+show_settings: false          # proximity settings summary (threshold, debounce, zones)
 compact: false
 ```
 
@@ -476,6 +490,7 @@ show_last_seen: false
 show_entity_states: true      # current state of each person (Home / Away / zone)
 show_proximity_rate: false    # % of tracked time spent together
 show_unaccounted_time: false  # minutes today with no GPS data
+show_settings: false          # proximity settings summary (threshold, debounce, zones)
 compact: false
 ```
 
@@ -493,7 +508,7 @@ entities:
   - zone.home
   - device_tracker.kia_xceed
 title: ""           # optional, defaults to entity names joined with ·
-fixed_layout: false # equal spacing regardless of real distance
+fixed_layout: true  # equal spacing regardless of real distance (default)
 hidden_entities: [] # entity IDs to hide from graph
 pair_settings:
   "person.dercy,person.italo":  # sorted alphabetically
@@ -512,16 +527,17 @@ node_settings:
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `entities` | required | List of 2–5 entity IDs to show in the graph |
+| `entities` | required | List of entity IDs to show in the graph — 2 or more (5 is the supported maximum for the grid layouts; with more, nodes are placed on a circle) |
 | `title` | `""` | Card title; defaults to entity friendly names joined with `·` |
 | `fixed_layout` | `true` | Equal edge lengths regardless of real distance |
 | `hidden_entities` | `[]` | Entity IDs to hide — their nodes and all connecting lines are removed; hidden pairs are excluded from the badge count |
 | `pair_settings` | `{}` | Per-pair overrides, keyed by sorted entity ID pair (`"entity_a,entity_b"`). Each entry supports `show_distance` (bool) and `show_zone` (bool) |
+| `show_state` | `true` | Show the entity state label (Home, Away, …) on all nodes; override per node via `node_settings` |
 | `node_settings` | `{}` | Per-node label overrides, keyed by entity ID. Each entry supports `show_name` (bool), `show_state` (bool), and `label_position` (`above` \| `below` \| `auto`) |
 
 **Layout behaviour:**
 
-Nodes are placed in a grid based on entity count: 2 = vertical pair, 3 = triangle, 4 = 2×2 grid, 5 = 3-row with center middle node. Node labels default to `auto` position (centroid-based detection); use `label_position: above` or `below` in `node_settings` for stable explicit placement. When `fixed_layout: true` (default), no idle animation plays — nodes stay on their grid positions.
+Nodes are placed in a grid based on entity count: 2 = vertical pair, 3 = triangle, 4 = 2×2 grid, 5 = 3-row with center middle node. Node labels default to `auto` position (centroid-based detection); use `label_position: above` or `below` in `node_settings` for stable explicit placement. When `fixed_layout: true` (default), no idle animation plays — nodes settle once into an equal-spacing layout based on the grid.
 
 The visual editor auto-discovers available groups from hass.states and presents them in a dropdown — no manual entity ID entry required. Use the editor's entity list to reorder nodes, toggle per-entity visibility (eye icon), set the title, enable equal spacing, configure per-node label settings, and configure per-pair distance and zone label visibility.
 
@@ -551,9 +567,9 @@ Zones (`zone.*`) are supported as either entity in a pair:
 
 - Zones use `latitude`/`longitude` attributes — GPS accuracy and speed filters are not applied to zones
 - Person-to-zone: direction and ETA work normally
-- Zone-to-zone: distance is static; direction always stationary
+- Zone-to-zone: distance is static, so only the Distance, Proximity Zone, Proximity Zone Number, Altitude, Elevation Difference and Settings sensors (plus the In Proximity, Reliable, Same Altitude and zone bucket binary sensors) are created — no Direction, Approach Speed, ETA, Same Zone or Approaching
 
-> Movement below the per-tick noise threshold (typically 6–60 m depending on GPS accuracy) between updates is classified as stationary.
+> Movement below the per-fix noise threshold (15 m minimum, rising with GPS accuracy) between updates is classified as stationary — see [Direction](#direction).
 
 ---
 

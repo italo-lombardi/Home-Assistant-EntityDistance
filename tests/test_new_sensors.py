@@ -251,6 +251,7 @@ class TestPersistence:
         ps.today_zone_seconds = {"very_far": 1200.0}
         ps.proximity_duration_s = 60.0
         ps.last_seen_together = None
+        ps.data_valid = True
         await coordinator._async_save_state()
         coordinator._store.async_save.assert_called_once()
         saved = coordinator._store.async_save.call_args[0][0]
@@ -258,4 +259,4 @@ class TestPersistence:
         assert saved[store_key]["today_proximity_seconds"] == 300.0
         assert saved[store_key]["today_zone_seconds"] == {"very_far": 1200.0}
         assert saved[store_key]["proximity_duration_s"] == 60.0
-        assert dt_util.parse_datetime(saved[store_key]["saved_at"]) is not None
+        assert dt_util.parse_datetime(saved[store_key]["display_valid_at"]) is not None

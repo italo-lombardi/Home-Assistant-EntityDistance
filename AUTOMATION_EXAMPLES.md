@@ -18,6 +18,26 @@ Per-pair sensors referenced here:
 - `binary_sensor.<pair>_reliable` — ON when both sides have enough recent fixes
 - `sensor.<pair>_today_proximity_time` — minutes spent in proximity today
 
+> **Units:** the thresholds below are written in m and km/h, the sensors' native
+> units. Home Assistant converts distance and speed sensors to the user's unit
+> system, so with US customary units `sensor.<pair>_distance` shows ft (or mi) and
+> `numeric_state` compares that displayed number. Either set the sensor's unit to
+> m / km/h in its entity settings, or compare in metres with a template, e.g. a
+> distance below 100 m (stays `false` while the sensor is `unavailable`):
+>
+> ```yaml
+> condition: template
+> value_template: >-
+>   {{ is_number(states('sensor.alice_bob_distance'))
+>      and states('sensor.alice_bob_distance') | float
+>        * {'m': 1, 'km': 1000, 'ft': 0.3048, 'mi': 1609.344, 'yd': 0.9144}[
+>            state_attr('sensor.alice_bob_distance', 'unit_of_measurement')]
+>      < 100 }}
+> ```
+>
+> For speed sensors use `{'km/h': 1, 'mph': 1.609344, 'm/s': 3.6, 'ft/s': 1.09728, 'kn': 1.852}`
+> and compare in km/h.
+
 ---
 
 ## 1. Notify when two people come together

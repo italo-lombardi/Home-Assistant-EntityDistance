@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -839,3 +840,82 @@ class TestPurgeOrphanedStorage:
         await _async_purge_orphaned_storage(hass)
 
         assert unrelated.exists()
+
+
+class TestCardCacheBuster:
+    def test_version_includes_card_content_hash(self):
+        import re
+
+        from custom_components.entity_distance import _get_version
+
+        assert re.fullmatch(r"\d+\.\d+\.\d+(-\w+)?&[0-9a-f]{8}", _get_version())
+
+    def test_hash_changes_when_a_card_file_changes(self):
+        from custom_components.entity_distance import CARD_FILENAME, _get_version
+
+        card = Path(__file__).parent.parent / "custom_components/entity_distance/frontend"
+        card = card / CARD_FILENAME
+        original = card.read_bytes()
+        before = _get_version()
+        try:
+            card.write_bytes(original + b"\n// changed\n")
+            changed = _get_version()
+        finally:
+            card.write_bytes(original)
+        assert changed != before
+        assert changed.split("&")[0] == before.split("&")[0]
+        assert _get_version() == before
+
+    @pytest.mark.asyncio
+    async def test_old_format_resource_is_updated_to_hashed_url(self):
+        from homeassistant.components.lovelace.resources import ResourceStorageCollection
+
+        from custom_components.entity_distance import (
+            _async_register_lovelace_resource,
+            _get_version,
+        )
+
+        hass = MagicMock()
+        resources = MagicMock(spec=ResourceStorageCollection)
+        resources.loaded = True
+        url_base = "/entity_distance/entity-distance-pair-card.js"
+        # what 0.5.0-beta.1 registered: same manifest version, no hash
+        existing = [{"id": "1", "url": f"{url_base}?automatically-added&0.5.0"}]
+        resources.async_items = MagicMock(return_value=existing)
+        resources.async_update_item = AsyncMock()
+        hass.data = {"lovelace": MagicMock(resources=resources)}
+
+        version = _get_version()
+        await _async_register_lovelace_resource(
+            hass, "entity-distance-pair-card.js", url_base, version
+        )
+
+        resources.async_update_item.assert_called_once_with(
+            "1",
+            {"res_type": "module", "url": f"{url_base}?automatically-added&{version}"},
+        )
+
+    @pytest.mark.asyncio
+    async def test_purge_keeps_hashed_card_url_and_still_removes_stale(self):
+        from homeassistant.components.lovelace.resources import ResourceStorageCollection
+
+        from custom_components.entity_distance import _async_purge_stale_resources
+
+        hass = MagicMock()
+        resources = MagicMock(spec=ResourceStorageCollection)
+        resources.loaded = True
+        resources.async_items = MagicMock(
+            return_value=[
+                {
+                    "id": "keep",
+                    "url": f"/{DOMAIN}/entity-distance-pair-card.js?automatically-added&0.5.0&1a2b3c4d",
+                },
+                {"id": "stale", "url": f"/{DOMAIN}/old-card.js?automatically-added&0.5.0&1a2b3c4d"},
+            ]
+        )
+        resources.async_delete_item = AsyncMock()
+        hass.data = {"lovelace": MagicMock(resources=resources)}
+
+        await _async_purge_stale_resources(hass)
+
+        resources.async_delete_item.assert_called_once_with("stale")

@@ -2302,6 +2302,114 @@ class TestCoordinatorLoadState:
         assert ps.stale_since is None
         assert ps.proximity_duration_s == 7.0  # counters still restored
 
+    async def _save_blob(self, coord, k):
+        """Run the real _async_save_state on a bare coordinator, return this pair's blob."""
+        from unittest.mock import AsyncMock, MagicMock
+
+        coord.hass = MagicMock(is_stopping=False)
+        coord._unloaded = False
+        coord._bucket_thresholds = {"near": 100.0}
+        coord._store.async_save = AsyncMock()
+        await coord._async_save_state()
+        return coord._store.async_save.call_args[0][0][f"{k[0]}__{k[1]}"]
+
+    async def test_save_stamps_last_valid_time_not_save_time(self):
+        """Restart staleness: the age stamp is when values were last valid, not the save time."""
+        from datetime import timedelta
+
+        from homeassistant.util import dt as dt_util
+
+        coord, k = self._make_coord_with_store(None)
+        ps = coord._pair_states[k]
+        # Never had data: nothing to age.
+        assert (await self._save_blob(coord, k))["display_valid_at"] is None
+        # Valid pair: stamped ~now.
+        ps.distance_m = 500.0
+        ps.data_valid = True
+        blob = await self._save_blob(coord, k)
+        assert (
+            abs((dt_util.now() - dt_util.parse_datetime(blob["display_valid_at"])).total_seconds())
+            < 5
+        )
+        # Invalid for 3h (past grace): stamp stays at the moment signal was lost.
+        lost = dt_util.now() - timedelta(hours=3)
+        ps.data_valid = False
+        ps.stale_since = lost
+        blob = await self._save_blob(coord, k)
+        assert blob["display_valid_at"] == lost.isoformat()
+
+    async def test_pair_invalid_for_hours_is_not_restored_after_save_and_load(self):
+        """Real save->load round trip (previously the fresh saved_at revived 3h-old values)."""
+        from datetime import timedelta
+
+        from homeassistant.util import dt as dt_util
+
+        coord, k = self._make_coord_with_store(None)
+        ps = coord._pair_states[k]
+        ps.distance_m = 2225.0
+        ps.direction = "approaching"
+        ps.last_proximity = True
+        ps.stale_since = dt_util.now() - timedelta(hours=3)
+        blob = await self._save_blob(coord, k)
+        coord2, k2 = self._make_coord_with_store({f"{k[0]}__{k[1]}": blob})
+        coord2._grace_window_s = 900.0
+        await coord2._async_load_state()
+        ps2 = coord2._pair_states[k2]
+        assert ps2.distance_m is None
+        assert ps2.direction is None
+        assert ps2.stale_since is None
+
+    async def test_valid_pair_restart_within_grace_restores_and_keeps_original_age(self):
+        from datetime import timedelta
+
+        from homeassistant.util import dt as dt_util
+
+        coord, k = self._make_coord_with_store(None)
+        ps = coord._pair_states[k]
+        ps.distance_m = 2225.0
+        ps.data_valid = True
+        blob = await self._save_blob(coord, k)
+        coord2, k2 = self._make_coord_with_store({f"{k[0]}__{k[1]}": blob})
+        coord2._grace_window_s = 900.0
+        await coord2._async_load_state()
+        ps2 = coord2._pair_states[k2]
+        assert ps2.distance_m == 2225.0
+        # Grace counts from when the values were last valid, so repeated restarts
+        # cannot keep extending the display of the same stale value.
+        assert dt_util.now() - ps2.stale_since < timedelta(seconds=5)
+        assert ps2.stale_since == dt_util.parse_datetime(blob["display_valid_at"])
+
+    async def test_display_valid_at_beyond_grace_or_missing_not_restored(self):
+        from datetime import timedelta
+
+        from homeassistant.util import dt as dt_util
+
+        for stamp in ((dt_util.now() - timedelta(seconds=901)).isoformat(), None):
+            coord, k = self._make_coord_with_store(
+                {"person.alice__person.bob": {"distance_m": 42.5, "display_valid_at": stamp}}
+            )
+            coord._grace_window_s = 900.0
+            await coord._async_load_state()
+            assert coord._pair_states[k].distance_m is None
+
+    async def test_display_valid_at_wins_over_legacy_saved_at(self):
+        from datetime import timedelta
+
+        from homeassistant.util import dt as dt_util
+
+        coord, k = self._make_coord_with_store(
+            {
+                "person.alice__person.bob": {
+                    "distance_m": 42.5,
+                    "saved_at": dt_util.now().isoformat(),
+                    "display_valid_at": (dt_util.now() - timedelta(days=1)).isoformat(),
+                }
+            }
+        )
+        coord._grace_window_s = 900.0
+        await coord._async_load_state()
+        assert coord._pair_states[k].distance_m is None
+
     async def test_recent_store_within_grace_restores_display_values(self):
         from datetime import timedelta
 

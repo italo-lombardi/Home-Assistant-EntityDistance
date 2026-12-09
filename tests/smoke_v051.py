@@ -145,6 +145,9 @@ def test_apart_duration_grows_while_apart():
         if v is not None and v > 0.0:
             first = v
             break
+        # Re-assert the far fix each round: the trackers are shared fixtures, so a fix
+        # injected by anything else meanwhile must not leave the pair "together".
+        inject("device_tracker.test_bob", _FAR_LAT, _LON)
         time.sleep(7)
     check(
         "apart_duration_s positive once apart",

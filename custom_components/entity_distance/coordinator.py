@@ -332,6 +332,10 @@ def _extract_vertical_accuracy(state: State) -> float | None:
     return val
 
 
+def _iso(dt: datetime | None) -> str | None:
+    return dt.isoformat() if dt else None
+
+
 def calc_bucket(distance_m: float, thresholds: dict[str, float]) -> str:
     for bucket, threshold in thresholds.items():
         if distance_m <= threshold:
@@ -824,6 +828,17 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         noise_budget_m = (
             (ps.accuracy_a or 0.0) + (ps.accuracy_b or 0.0) + (acc_a or 0.0) + (acc_b or 0.0)
         )
+        # Previous arrival (+debounce, so it lines up with a calc stamp) of each pending
+        # GPS-moving side. A zone side's previous update is its last occupancy change,
+        # possibly hours old, and says nothing about how long the moving device was silent.
+        _prev_arrivals = [
+            pu + timedelta(seconds=self._debounce_s)
+            for pu, e, z in (
+                (ps.prev_update_a, entity_a, is_zone_a),
+                (ps.prev_update_b, entity_b, is_zone_b),
+            )
+            if pu is not None and e in pending and not z
+        ]
         # K12: the baseline is the last point the pair distance MOVED beyond the noise budget
         # (speed_base_*), not the previous calc. prev_calc_time is re-stamped by every
         # fix-less 1-min tick and by every update of the other device, so a sparse real fix
@@ -844,14 +859,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # The baseline is re-stamped by EITHER device moving the pair distance, so a
             # device that was silent and now reports is measured over its own silence
             # (its arrival before this batch), not the other device's last update.
-            base_time = min(
-                [ps.speed_base_time]
-                + [
-                    pu
-                    for pu, e in ((ps.prev_update_a, entity_a), (ps.prev_update_b, entity_b))
-                    if pu is not None and e in pending
-                ]
-            )
+            base_time = min([ps.speed_base_time, *_prev_arrivals])
             delta_s = max(0.0, (now - base_time).total_seconds())
             if delta_s >= 5.0:
                 adjusted_delta_m = abs(dist_m - ps.speed_base_distance_m) - noise_budget_m
@@ -918,7 +926,23 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # looked too small to leave stationary. Spanning the true inter-fix interval
             # fixes both the speed and the direction.
             delta_m = dist_m - ps.last_fix_distance_m
-            delta_s = max(0.0, (now - ps.last_fix_time).total_seconds())
+            # The pair distance only moves when the MOVING device reports, but last_fix_time
+            # is re-stamped by a fix of EITHER device. A device silent for minutes whose
+            # first fix follows the other one's ~0-delta fix would otherwise carry its whole
+            # gap's displacement over a few seconds (observed 332 km/h for a real 26 km/h).
+            # Same per-device silence correction as the K12 speed filter below: measure from
+            # the older of the baseline and the pending device's previous arrival.
+            delta_s = max(0.0, (now - min([ps.last_fix_time, *_prev_arrivals])).total_seconds())
+            # First fix of a device after a restart (prev_update is transient) while the
+            # OTHER device already seeded the baseline: its silence is unknown, so the
+            # displacement cannot be turned into a speed. Direction stays; speed/ETA unknown.
+            _speed_unknown = any(
+                e in pending and not z and pu is None and other is not None and not zo
+                for pu, e, z, other, zo in (
+                    (ps.prev_update_a, entity_a, is_zone_a, ps.last_update_b, is_zone_b),
+                    (ps.prev_update_b, entity_b, is_zone_b, ps.last_update_a, is_zone_a),
+                )
+            )
 
             # F5: ignore a too-short real-fix interval. Two genuine fixes a second or two
             # apart (rapid trackers / debounce=0) usually carry a GPS position jump that,
@@ -1024,13 +1048,13 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 # same per-tick noise budget the stationary threshold uses, floor at 0.
                 if direction == DIRECTION_STATIONARY:
                     closing_speed_kmh = 0.0
-                else:
+                elif not _speed_unknown:
                     _adjusted_delta_m = max(0.0, abs(delta_m) - _tick_noise_budget)
                     closing_speed_kmh = _adjusted_delta_m / delta_s * 3.6
-                if direction == DIRECTION_APPROACHING and closing_speed_kmh > 0:
-                    closing_speed_m_per_s = closing_speed_kmh / 3.6
-                    eta_minutes = dist_m / closing_speed_m_per_s / 60
-                    eta_minutes = min(eta_minutes, 1440.0)
+                    if direction == DIRECTION_APPROACHING and closing_speed_kmh > 0:
+                        closing_speed_m_per_s = closing_speed_kmh / 3.6
+                        eta_minutes = dist_m / closing_speed_m_per_s / 60
+                        eta_minutes = min(eta_minutes, 1440.0)
 
         # Both sides zone-based (e.g. everyone home) with no motion measured: the
         # pair is genuinely stationary relative to each other. Report stationary/0
@@ -1072,7 +1096,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             ]
         ) and None not in _arrivals:
             # Still within noise: the distance is confirmed unchanged as of the OLDER of
-            # the devices' last arrivals (a real zone side never arrives, so it is left out).
+            # the devices' last arrivals (a real zone side's arrivals are occupancy changes, not position fixes, so it is left out).
             # A silent device keeps that stamp old (sparse fix case stays measurable over the
             # full gap); devices that keep reporting a still pair keep the baseline fresh, so
             # a later bogus jump is judged against minutes, not hours of stillness.
@@ -1184,8 +1208,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # Resync silence — check before proximity transitions so hold returns early
         # without mutating ps.proximity, keeping the entry transition deferred to a
         # post-hold tick (so binary_sensor.in_proximity does not flap on/off).
-        # Skip for true zone entities — zones never emit state_changed so staleness
-        # is always huge; treating that as a resync condition causes a permanent loop.
+        # Skip for true zone entities — a zone is a fixed point, not a reporting device: its
+        # state only changes when occupancy changes, so hours of silence are normal and say
+        # nothing about staleness; treating that as a resync condition causes a permanent loop.
         # Zone-fallback persons DO emit state_changed (scanner keepalives) so they
         # participate in staleness checking; use _is_zone() not the composite flag.
         # Exception: a scanner zone-fallback side paired with a GPS side is a fixed point, so
@@ -1197,8 +1222,8 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             _check_a = not _is_zone(state_a) and not _fixed_a and ps.last_update_a is not None
             _check_b = not _is_zone(state_b) and not _fixed_b and ps.last_update_b is not None
             # Only fire when there is at least one trackable (non-zone) side
-            # AND every trackable side is stale. A zone entity never updates,
-            # so not having last_update does not count as staleness.
+            # AND every trackable side is stale. A zone's last_update is not a liveness
+            # signal (it only moves with occupancy), so it does not count as staleness.
             if _check_a or _check_b:
                 a_stale = (
                     _check_a
@@ -1427,7 +1452,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
     def _advance_window(
         self, count: int, window_start: datetime | None, now: datetime
     ) -> tuple[int, datetime]:
-        """Advance the rolling-window update counter for one side of a pair.
+        """Advance the fixed (tumbling) window update counter for one side of a pair.
 
         Returns (new_count, new_window_start). When the window is unset or
         elapsed past `_updates_window_s`, the count restarts at 1 and the
@@ -1441,17 +1466,18 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         return count + 1, window_start
 
     def is_reliable(self, ps: PairState, now: datetime | None = None) -> bool:
-        """True when both sides have ≥ min_updates_reliable fixes in the rolling window.
+        """True when both sides have ≥ min_updates_reliable fixes in the fixed (tumbling) window.
 
-        Zone entities never emit state_changed (no update counter advances), so a
-        zone side is treated as always passing. For non-zone sides, an elapsed
+        A zone is a fixed point whose state only changes with occupancy (its update
+        counter is populated but says nothing about liveness), so a zone side is
+        treated as always passing. For non-zone sides, an elapsed
         window means the stored count is stale → 0, matching UpdateCountSensor.
         """
         now = now or dt_util.utcnow()
 
         def _effective_count(entity_id: str, count: int, window_start: datetime | None) -> int:
             if entity_id.startswith("zone."):
-                return self._min_updates_reliable  # zone never updates; treat as passing
+                return self._min_updates_reliable  # zone is not a reporting device; passes
             if window_start is None:
                 return 0
             if (now - window_start).total_seconds() >= self._updates_window_s:
@@ -1506,7 +1532,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         if self._unloaded or self.hass.is_stopping:
             return
         payload: dict = {}
-        saved_at = dt_util.now().isoformat()
+        now = dt_util.now()
         for k, ps in self._pair_states.items():
             today = ps.today_reset_date
             payload[f"{k[0]}__{k[1]}"] = {
@@ -1524,8 +1550,10 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 ),
                 "proximity_since": (ps.proximity_since.isoformat() if ps.proximity_since else None),
                 "prev_calc_time": (ps.prev_calc_time.isoformat() if ps.prev_calc_time else None),
-                # Age of the display values below: load skips them once older than grace.
-                "saved_at": saved_at,
+                # When the display values below were last valid (not the save time, which
+                # would hide hours of staleness): load skips them once older than grace.
+                # Invalid pair: stale_since is the moment signal was lost.
+                "display_valid_at": _iso(now if ps.data_valid else ps.stale_since),
                 # Persist last-known display values so sensors show them immediately
                 # after restart (inside a grace window) instead of unknown until the
                 # first live tick rebuilds them.
@@ -1626,12 +1654,16 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 # is still offline at boot, the stale value is shown for at most
                 # GRACE_WINDOW_S and then honestly goes unknown, instead of lingering
                 # indefinitely until the first live tick. A good first tick clears it.
-                # Values older than the grace window are not shown as current (old stores
-                # without saved_at keep the previous behaviour).
-                saved_at_str = blob.get("saved_at")
-                display_too_old = bool(saved_at_str) and (
-                    (now_load - datetime.fromisoformat(saved_at_str)).total_seconds()
-                    > self._grace_window_s
+                # Values older than the grace window are not shown as current. Age =
+                # display_valid_at; stores from 0.5.0-beta.1 only have saved_at (save time);
+                # older stores have neither and keep the previous behaviour (stamped now_load).
+                stamp = blob.get("display_valid_at", blob.get("saved_at"))
+                unstamped = "display_valid_at" not in blob and "saved_at" not in blob
+                valid_at = (
+                    datetime.fromisoformat(stamp) if stamp else (now_load if unstamped else None)
+                )
+                display_too_old = not unstamped and (
+                    valid_at is None or (now_load - valid_at).total_seconds() > self._grace_window_s
                 )
                 stored_distance = None if display_too_old else blob.get("distance_m")
                 if stored_distance is not None:
@@ -1643,7 +1675,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     eta = blob.get("eta_minutes")
                     ps.eta_minutes = float(eta) if eta is not None else None
                     ps.last_proximity = bool(blob.get("last_proximity", False))
-                    ps.stale_since = now_load
+                    # Grace counts from when the values were last valid, so repeated
+                    # restarts cannot keep re-extending the display of one old value.
+                    ps.stale_since = valid_at
                     alt_a_raw = blob.get("altitude_a_m")
                     ps.altitude_a_m = float(alt_a_raw) if alt_a_raw is not None else None
                     alt_b_raw = blob.get("altitude_b_m")

@@ -104,11 +104,11 @@ Only shown when "Configure advanced filters" is enabled in Step 2.
 | Field | Default | Description |
 |-------|---------|-------------|
 | Max GPS error radius (m) | 300 | Maximum GPS uncertainty radius. A fix with worse accuracy is treated like a signal loss: the pair is marked invalid, its open proximity session closes, and the display grace window starts (see [Signal loss & grace window](#signal-loss--grace-window)). Set to 0 to accept all updates |
-| Wait before reacting (s) | 0 | Wait this many seconds after a location update before recalculating. Reduces rapid toggling on bouncy GPS. 0 = instant |
+| Wait before reacting (s) | 0 | Wait this many seconds after a location update before recalculating. Updates arriving within the delay are merged into one recalculation (useful when a phone sends several fixes in a row); it does **not** suppress flapping spaced further apart than the delay. 0 = instant |
 | Display grace window (s) | 900 | How long to show last-known sensor values after GPS signal is lost before reporting `unavailable`. Range: 60–3600 s |
 | Max speed filter (km/h) | 1000 | Treat location updates that imply movement faster than this speed as invalid (handled like a signal loss, see above) — catches GPS teleport jumps. Speed is measured from the last time the pair distance moved beyond GPS noise, so a phone that reports rarely is not penalised; a rejected position is re-checked on every update and accepted once it becomes physically plausible. 0 = location filter off; direction, approach speed and ETA still ignore jumps above 1000 km/h |
 | Only trigger when data is reliable | Off | Require enough updates (see below) before turning the 'In Proximity' sensor ON |
-| Consecutive updates required for reliability | 3 | Number of updates (any state or attribute update of the tracker, not only a new position) each tracked entity must send within the current fixed 30-minute window before data is considered reliable. This is a plain count per window — updates are not checked for being consecutive or consistent with each other. The count restarts when a window ends, so a slow tracker can drop back to unreliable at a window boundary until it has sent that many updates again |
+| Updates required for reliability | 3 | Number of updates (any state or attribute update of the tracker, not only a new position) each tracked entity must send within the current fixed 30-minute window before data is considered reliable. This is a plain count per window — updates are not checked for being consecutive or consistent with each other. The count restarts when a window ends, so a slow tracker can drop back to unreliable at a window boundary until it has sent that many updates again |
 | GPS silence before freeze (s) | 600 | If all tracked entities stop sending GPS updates for this long, proximity state is frozen. Range: 60–3600 s |
 | Proximity freeze duration (s) | 60 | How long to hold proximity state frozen after GPS silence is detected. Range: 0–300 s |
 | Max vertical GPS error (m) | 0 (off) | When above 0, a GPS altitude is dropped (altitude sensors show `unknown`) if the device's vertical GPS error exceeds this value. Does not apply to the HA instance elevation used as the `home` fallback. Range: 0–500 m |
@@ -130,6 +130,8 @@ Each configured group creates one HA device (the group) with per-pair sub-device
 | 3 | 3 | 138 + 4 group + 2 buttons |
 | 4 | 6 | 276 + 4 group + 2 buttons |
 | 5 | 10 | 460 + 4 group + 2 buttons |
+
+> **Units:** the distance, altitude and speed sensors report metres and km/h, but Home Assistant shows them in the unit system of the user (US customary shows ft/mi and mph). The m and km/h values in the tables below and any numeric threshold in your automations (`numeric_state`, `above`/`below`) apply to the sensor's *display* unit. Set the sensor's unit in its entity settings to m / km/h, or convert in a template - see the note at the top of [AUTOMATION_EXAMPLES.md](AUTOMATION_EXAMPLES.md). The zone limits you configure are always in metres.
 
 ### Pair Sensors
 
@@ -290,7 +292,7 @@ These are **diagnostic sensors** (shown under the **Diagnostic** section of the 
 - **GPS Heading** — compass bearing 0–360° (clockwise from North) from the `course` attribute. `unknown` when the attribute is not reported (or invalid, e.g. negative); a reported `0` is shown as `0`.
 - **GPS Vertical Accuracy** — vertical GPS fix quality in metres from the `vertical_accuracy` attribute. Use this to qualify altitude readings: an elevation difference is only meaningful when both vertical accuracies are low.
 
-**Platform availability:** iOS Companion App reports speed, course, and vertical_accuracy on every GPS update. Android Companion App reports speed and course; vertical_accuracy may be absent on some devices. `unknown` on these sensors is normal and expected.
+**Platform availability:** the Companion apps (iOS and Android) include `speed` and `course` only while the device has a valid value for them (for example not while stationary or without a recent movement fix), and `vertical_accuracy` may be absent too. When an attribute is missing, GPS Speed / GPS Heading / GPS Vertical Accuracy are `unknown`. This is normal and expected. A zone side has no GPS attributes, so its GPS Accuracy is `unknown` as well.
 
 **Person source fallback:** For `person.*` entities, all GPS attributes are automatically read from the active source device tracker. Previously these sensors always showed `unknown` for person entities.
 
@@ -323,6 +325,8 @@ closing_speed_km/h = max(0, |Δdistance_m| − noise_budget_m) / Δtime_s × 3.6
 
 Computed per real GPS fix (Δ is measured against the previous real fix, at least 5 s earlier), using the same four-accuracy `noise_budget` as the direction threshold — so GPS jitter does not show up as speed. It is `0` when Direction is Stationary or the move is within the noise budget, and keeps its last value between fixes. It is also reported while diverging and then represents the rate of separation.
 
+The speed is the change of the pair distance over the time between real fixes. The interval is measured from the device's own previous report, so a phone that was silent for minutes is not divided by the seconds since the other phone's last fix. It can still spike for one update when a phone's fixes arrive late or in bursts (for example after poor GPS: a long gap, then a quick second fix that carries the whole displacement). Lowering **Max speed (km/h)** to a realistic ground speed (for example 250 for road-only use) turns such an implausible update into `unknown`. After a Home Assistant restart the first fix of each device only seeds the baseline: Approach Speed and ETA stay `unknown` for that one fix (Direction is still reported).
+
 ### Estimated Arrival Time (ETA)
 
 ```
@@ -342,6 +346,8 @@ On each update, `elapsed = now − prev_calc_time` is added to the matching buck
 ### Update Count (Last 30 min)
 
 Fixed-window counter (not a sliding window). The first update starts a 30-minute (1800 s) window; each further update for that entity inside the window adds 1, and the first update after the window has elapsed restarts the count at 1 and opens a new window. Any state or attribute update of the tracker counts (attribute-only updates such as battery level included), `unknown`/`unavailable` do not. Reliable therefore measures that the device is actively reporting, not that every update carried a new position. Reliable is ON when both entities have at least the configured number of updates in their current window (zones always pass).
+
+For `person.*` entities, Last Update, Update Count and Reliable follow only changes of the **person entity's own** state or attributes, not of its underlying device tracker. A stationary phone can therefore show an old Last Update and Reliable `off` without any fault. Zone entities do emit state changes (when their occupancy changes), so a zone side's Update Count and Last Update are populated; the zone side is still treated as always reliable.
 
 ### In Proximity (Binary Sensor)
 

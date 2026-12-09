@@ -217,9 +217,16 @@ def test_same_altitude_threshold():
     time.sleep(2)
     inject("device_tracker.test_alice", 53.3498, -6.2603, altitude=100.0)
     inject("device_tracker.test_bob", 53.3499, -6.2603, altitude=103.0)
-    time.sleep(6)
+    # Poll (bounded): the debounced recalc can land >6 s after the last inject on a busy
+    # HA; reading once left the sensor "unknown" (altitude_delta not yet computed).
+    for _ in range(6):
+        time.sleep(4)
+        s = state(f"binary_sensor.{SLUG}_same_altitude")
+        if s and s["state"] == "on":
+            break
+        inject("device_tracker.test_alice", 53.3498, -6.2603, altitude=100.0)
+        inject("device_tracker.test_bob", 53.3499, -6.2603, altitude=103.0)
 
-    s = state(f"binary_sensor.{SLUG}_same_altitude")
     if s:
         # 3m diff < 5m default threshold → should be ON
         check("Same altitude = on (3m < 5m threshold)", s["state"] == "on", s["state"])
@@ -231,15 +238,18 @@ def test_gps_speed_sensors():
     inject("device_tracker.test_bob", 53.3600, -6.2603, speed=3.0)
     time.sleep(7)
 
-    s = state(f"sensor.{SLUG}_gps_speed_test_alice")
-    check("GPS Speed A exists", s is not None)
-    if s and s["state"] not in ("unknown", "unavailable"):
-        check("GPS Speed A = 5.0", abs(float(s["state"]) - 5.0) < 0.1, s["state"])
-
-    s = state(f"sensor.{SLUG}_gps_speed_test_bob")
-    check("GPS Speed B exists", s is not None)
-    if s and s["state"] not in ("unknown", "unavailable"):
-        check("GPS Speed B = 3.0", abs(float(s["state"]) - 3.0) < 0.1, s["state"])
+    # K06 (0.5.0): HA gives the `speed` attribute no unit. Only Companion (mobile_app)
+    # trackers are known to report m/s; an injected plain device_tracker can never be
+    # one, so its speed stays unknown until the unit is learned from real movement
+    # (8 samples 30-900 s apart, >= 200 m) — never a wrongly-labelled number.
+    for who, name in (("alice", "A"), ("bob", "B")):
+        s = state(f"sensor.{SLUG}_gps_speed_test_{who}")
+        check(f"GPS Speed {name} exists", s is not None)
+        check(
+            f"GPS Speed {name} unknown for non-Companion tracker (K06)",
+            s is not None and s["state"] == "unknown",
+            s["state"] if s else "missing",
+        )
 
 
 def test_gps_heading_sensors():
@@ -302,8 +312,6 @@ def test_combined_inject():
         (f"sensor.{SLUG}_altitude_test_alice", 55.0, "Altitude A"),
         (f"sensor.{SLUG}_altitude_test_bob", 60.0, "Altitude B"),
         (f"sensor.{SLUG}_elevation_difference", 5.0, "Elevation diff"),
-        (f"sensor.{SLUG}_gps_speed_test_alice", 12.5, "GPS Speed A"),
-        (f"sensor.{SLUG}_gps_speed_test_bob", 0.0, "GPS Speed B"),
         (f"sensor.{SLUG}_gps_heading_test_alice", 180.0, "GPS Heading A"),
         (f"sensor.{SLUG}_gps_heading_test_bob", 0.0, "GPS Heading B"),
         (f"sensor.{SLUG}_gps_vertical_accuracy_test_alice", 6.0, "GPS VAccuracy A"),
@@ -319,6 +327,15 @@ def test_combined_inject():
             )
         else:
             check(label, False, f"state={s['state'] if s else 'missing'}")
+
+    # K06: speed (12.5 / 0.0) was injected too, but the plain tracker's unit is unknown.
+    for who, name in (("alice", "A"), ("bob", "B")):
+        s = state(f"sensor.{SLUG}_gps_speed_test_{who}")
+        check(
+            f"GPS Speed {name} unknown despite injected speed (K06)",
+            s is not None and s["state"] == "unknown",
+            s["state"] if s else "missing",
+        )
 
 
 def test_person_source_fallback():
@@ -355,12 +372,13 @@ def test_person_source_fallback():
         s["state"],
     )
     s = state(f"sensor.{person_slug}_gps_speed_test_alice_person")
-    if s:
-        check(
-            "Person GPS speed reads from source tracker (8.0)",
-            s["state"] not in ("unknown", "unavailable") and abs(float(s["state"]) - 8.0) < 0.1,
-            s["state"],
-        )
+    # K06: the person's source tracker is a plain device_tracker (not mobile_app), so its
+    # injected speed=8.0 stays unknown until the unit is learned from movement.
+    check(
+        "Person GPS speed unknown for non-Companion source tracker (K06)",
+        s is not None and s["state"] == "unknown",
+        s["state"] if s else "missing",
+    )
 
 
 def test_out_of_range_rejection():

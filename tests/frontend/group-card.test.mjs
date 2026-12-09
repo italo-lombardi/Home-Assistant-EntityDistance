@@ -291,3 +291,12 @@ test("group: getStubConfig yields a config setConfig accepts, even with no pairs
   const Card = g.classes["entity-distance-group-card"];
   assert.doesNotThrow(() => new Card().setConfig(Card.getStubConfig({ states: {} })));
 });
+
+test("group: edge distance table covers mm and nmi", () => {
+  for (const [state, unit, text] of [["1500", "mm", />2 m</], ["1", "nmi", />1\.9 km</]]) {
+    const { c, wrap } = groupCard({}, groupStates("off", { state, attributes: { unit_of_measurement: unit } }));
+    c._buildSim(360);
+    c._renderSVG();
+    assert.match(wrap.innerHTML, text);
+  }
+});

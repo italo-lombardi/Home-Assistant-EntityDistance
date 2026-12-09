@@ -465,6 +465,40 @@ class TestRegisterLovelaceResource:
         resources.async_create_item.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_user_managed_resource_with_same_filename_untouched(self):
+        """K39: a user's own copy (URL merely containing the filename) is not deleted/rewritten."""
+        from homeassistant.components.lovelace.resources import (
+            ResourceStorageCollection,
+        )
+
+        from custom_components.entity_distance import _async_register_lovelace_resource
+
+        hass = MagicMock()
+        resources = MagicMock(spec=ResourceStorageCollection)
+        resources.loaded = True
+        resources.async_items = MagicMock(
+            return_value=[
+                {"id": "1", "url": "/local/entity-distance-pair-card.js"},
+                {"id": "2", "url": "/hacsfiles/x/entity-distance-pair-card.js"},
+            ]
+        )
+        resources.async_create_item = AsyncMock()
+        resources.async_delete_item = AsyncMock()
+        resources.async_update_item = AsyncMock()
+        hass.data = {"lovelace": MagicMock(resources=resources)}
+
+        await _async_register_lovelace_resource(
+            hass,
+            "entity-distance-pair-card.js",
+            "/entity_distance/entity-distance-pair-card.js",
+            "0.2.4",
+        )
+
+        resources.async_delete_item.assert_not_called()
+        resources.async_update_item.assert_not_called()
+        resources.async_create_item.assert_called_once()
+
+    @pytest.mark.asyncio
     async def test_loads_when_not_loaded(self):
         from homeassistant.components.lovelace.resources import (
             ResourceStorageCollection,
@@ -536,7 +570,7 @@ class TestRegisterLovelaceResource:
         resources = MagicMock(spec=["loaded", "async_items", "async_delete_item"])
         resources.loaded = True
         resources.async_delete_item = AsyncMock()
-        url_base = "/entity-distance-pair-card.js"
+        url_base = "/entity_distance/entity-distance-pair-card.js"
         resources.async_items = MagicMock(
             return_value=[
                 {"id": "1", "url": f"{url_base}?automatically-added&0.2.4"},
@@ -566,7 +600,7 @@ class TestRegisterLovelaceResource:
         hass = MagicMock()
         resources = MagicMock(spec=ResourceStorageCollection)
         resources.loaded = True
-        url_base = "/entity-distance-pair-card.js"
+        url_base = "/entity_distance/entity-distance-pair-card.js"
         existing = [
             {"id": "1", "url": f"{url_base}?automatically-added&0.2.4"},
             {"id": "2", "url": f"{url_base}?automatically-added&0.2.3"},
@@ -595,7 +629,7 @@ class TestRegisterLovelaceResource:
         hass = MagicMock()
         resources = MagicMock(spec=ResourceStorageCollection)
         resources.loaded = True
-        url_base = "/entity-distance-pair-card.js"
+        url_base = "/entity_distance/entity-distance-pair-card.js"
         existing = [{"id": "1", "url": f"{url_base}?automatically-added&0.2.3"}]
         resources.async_items = MagicMock(return_value=existing)
         resources.async_delete_item = AsyncMock()
@@ -616,7 +650,7 @@ class TestRegisterLovelaceResource:
         # Not ResourceStorageCollection — plain object with mutable dict items
         resources = MagicMock(spec=["loaded", "async_items"])
         resources.loaded = True
-        url_base = "/entity-distance-pair-card.js"
+        url_base = "/entity_distance/entity-distance-pair-card.js"
         item = {"id": "1", "url": f"{url_base}?automatically-added&0.2.3"}
         resources.async_items = MagicMock(return_value=[item])
         hass.data = {"lovelace": MagicMock(resources=resources)}
@@ -638,7 +672,7 @@ class TestRegisterLovelaceResource:
         hass = MagicMock()
         resources = MagicMock(spec=ResourceStorageCollection)
         resources.loaded = True
-        url_base = "/entity-distance-pair-card.js"
+        url_base = "/entity_distance/entity-distance-pair-card.js"
         existing = [{"id": "1", "url": f"{url_base}?automatically-added&0.2.4"}]
         resources.async_items = MagicMock(return_value=existing)
         resources.async_delete_item = AsyncMock()

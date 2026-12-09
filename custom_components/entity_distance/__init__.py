@@ -335,7 +335,9 @@ async def _async_register_lovelace_resource(
     if not resources.loaded:
         await resources.async_load()
 
-    existing = [r for r in resources.async_items() if filename in r.get("url", "")]
+    # K39: match our own URL path only; a bare filename match would delete/rewrite a
+    # user-managed copy (HACS, /local/...) that merely contains the filename.
+    existing = [r for r in resources.async_items() if f"/{DOMAIN}/{filename}" in r.get("url", "")]
 
     if not existing:
         if getattr(resources, "async_create_item", None):

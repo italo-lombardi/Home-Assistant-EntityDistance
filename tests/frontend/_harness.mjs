@@ -35,9 +35,8 @@ export const NOTHING = "__NOTHING__";
 // (produced by the same stub) carry a __html string; splice those in so a
 // rendered card's text is assertable.
 function htmlTag(strings, ...values) {
-  const flat = values.map((v) =>
-    v != null && typeof v === "object" && "__html" in v ? v.__html : v
-  );
+  const one = (v) => (v != null && typeof v === "object" && "__html" in v ? v.__html : v);
+  const flat = values.map((v) => (Array.isArray(v) ? v.map(one).join("") : one(v))); // .map() lists, like Lit
   return { __html: String.raw({ raw: strings }, ...flat) };
 }
 

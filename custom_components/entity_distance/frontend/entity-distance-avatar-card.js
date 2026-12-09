@@ -92,10 +92,15 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
 
   // Distance/speed sensors carry a device_class, so HA may display them in ft/mi/mph.
   // Read them in the sensor's own unit and convert to metres / km/h before formatting.
-  const _TO_M = { m: 1, km: 1000, cm: 0.01, in: 0.0254, ft: 0.3048, yd: 0.9144, mi: 1609.344 };
-  const _TO_KMH = { "km/h": 1, "m/s": 3.6, mph: 1.609344, kn: 1.852 };
+  const _TO_M = { m: 1, km: 1000, cm: 0.01, mm: 0.001, in: 0.0254, ft: 0.3048, yd: 0.9144, mi: 1609.344, nmi: 1852 };
+  const _TO_KMH = {
+    "km/h": 1, "m/s": 3.6, mph: 1.609344, kn: 1.852, "ft/s": 1.09728, "in/s": 0.09144, "mm/s": 0.0036,
+    "in/h": 0.0000254, "mm/h": 0.000001, "in/d": 0.0000254 / 24, "mm/d": 0.000001 / 24,
+  };
+  // Duration sensors (ETA, proximity/today times): HA lets the user pick s/ms/min/h/d; the cards work in minutes.
+  const _TO_MIN = { min: 1, s: 1 / 60, ms: 1 / 60000, "μs": 1 / 60000000, h: 60, d: 1440, w: 10080 };
 
-  // `toBase` (_TO_M / _TO_KMH) converts by the sensor's unit_of_measurement; unknown/absent unit = raw.
+  // `toBase` (_TO_M / _TO_KMH / _TO_MIN) converts by the sensor's unit_of_measurement; unknown/absent unit = raw.
   function _num(hass, slug, suffix, toBase) {
     const v = _val(hass, slug, suffix);
     if (v === null) return null;
@@ -618,18 +623,18 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
       const direction = _val(this.hass, slug, "direction");
       const bucket = _val(this.hass, slug, "proximity_zone");
       const speedKmh = _num(this.hass, slug, "approach_speed", _TO_KMH);
-      const etaMin = _num(this.hass, slug, "estimated_arrival_time");
+      const etaMin = _num(this.hass, slug, "estimated_arrival_time", _TO_MIN);
 
       const _elevState = this.hass.states[`sensor.${slug}_elevation_difference`];
       const _elevAttrs = _elevState?.attributes || {};
       const altA = _elevAttrs.altitude_a_m ?? null;
       const altB = _elevAttrs.altitude_b_m ?? null;
       const altDelta = _num(this.hass, slug, "elevation_difference", _TO_M);
-      const proxDurMin = _num(this.hass, slug, "proximity_duration");
+      const proxDurMin = _num(this.hass, slug, "proximity_duration", _TO_MIN);
       const proxTrackingStarted = _val(this.hass, slug, "proximity_tracking_started");
       const proxRate = _num(this.hass, slug, "proximity_rate");
-      const todayMin = _num(this.hass, slug, "today_proximity_time");
-      const unaccountedMin = _num(this.hass, slug, "today_unaccounted_time");
+      const todayMin = _num(this.hass, slug, "today_proximity_time", _TO_MIN);
+      const unaccountedMin = _num(this.hass, slug, "today_unaccounted_time", _TO_MIN);
       const lastSeen = _val(this.hass, slug, "last_seen_together");
       const settings = _val(this.hass, slug, "settings");
       const settingsAttrs = this.hass?.states?.[`sensor.${slug}_settings`]?.attributes || {};

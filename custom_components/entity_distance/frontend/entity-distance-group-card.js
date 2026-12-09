@@ -84,7 +84,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
 
   // Distance sensors carry a device_class, so HA may display them in ft/mi.
   // Metres from a distance state in its own unit; null if missing/unknown/unavailable/non-numeric.
-  const _TO_M = { m: 1, km: 1000, cm: 0.01, in: 0.0254, ft: 0.3048, yd: 0.9144, mi: 1609.344 };
+  const _TO_M = { m: 1, km: 1000, cm: 0.01, mm: 0.001, in: 0.0254, ft: 0.3048, yd: 0.9144, mi: 1609.344, nmi: 1852 };
   function _distM(s) {
     const n = parseFloat(_validState(s));
     return Number.isFinite(n) ? n * (_TO_M[s.attributes?.unit_of_measurement] ?? 1) : null;

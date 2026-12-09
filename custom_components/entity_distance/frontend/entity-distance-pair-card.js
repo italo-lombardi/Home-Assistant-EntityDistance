@@ -285,6 +285,11 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
       color: var(--edc-proximity-off);
       border: 1px solid #9e9e9e44;
     }
+    .prox-badge.nosignal {
+      background: #9e9e9e18;
+      color: var(--secondary-text-color);
+      border: 1px solid #9e9e9e44;
+    }
 
     .divider { height: 1px; background: var(--edc-divider); margin: 0 16px; }
 
@@ -611,6 +616,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
 
       const c = this._config;
       const isProx = proxState.state === "on";
+      const noSignal = proxState.state === "unavailable" || proxState.state === "unknown";
       const rawLabel = this._config.title || _pairLabel(this.hass, slug);
       // Bold each name, non-bold the connector and any suffix like " Distance"
       // rawLabel should be "Italo & Dercy" after _pairLabel strips device/sensor name
@@ -662,8 +668,8 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
               <span class="pair-title-text">${boldLabel}</span>
             </div>
             ${c.show_proximity_badge ? html`
-              <span class="prox-badge ${isProx ? "on" : "off"}">
-                ${isProx ? "In Proximity" : "Not in Proximity"}
+              <span class="prox-badge ${noSignal ? "nosignal" : isProx ? "on" : "off"}">
+                ${noSignal ? "No signal" : isProx ? "In Proximity" : "Not in Proximity"}
               </span>` : nothing}
           </div>
 

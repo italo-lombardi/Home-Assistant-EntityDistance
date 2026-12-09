@@ -254,3 +254,25 @@ test("avatar editor: absent default-on key renders checked, default-off unchecke
   assert.match(ed._checkRow("show_entity_states", "L").__html, /\.checked=false/);
   assert.match(ed._checkRow("show_altitude", "L").__html, /\.checked=true/);
 });
+
+// ── no-signal badge ──────────────────────────────────────────────────────────
+
+const avatarWith = (proxState, config = {}) =>
+  renderAvatar({ show_last_seen: true, ...config }, {
+    ...baseStates("approaching"),
+    "binary_sensor.alice_bob_in_proximity": { state: proxState, attributes: {} },
+  });
+
+test("avatar badge: on -> In Proximity, off -> Not in Proximity", () => {
+  assert.match(avatarWith("on"), /prox-badge on">\s*In Proximity/);
+  assert.match(avatarWith("off"), /prox-badge off">\s*Not in Proximity/);
+});
+
+test("avatar badge: unavailable/unknown -> neutral No signal, no Together now", () => {
+  for (const st of ["unavailable", "unknown"]) {
+    const out = avatarWith(st);
+    assert.match(out, /prox-badge nosignal">\s*No signal/);
+    assert.doesNotMatch(out, /Not in Proximity|In Proximity|Together now/);
+  }
+  assert.match(avatarWith("on"), /Together now/);
+});

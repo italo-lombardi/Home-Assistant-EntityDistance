@@ -2276,6 +2276,49 @@ class TestCoordinatorLoadState:
         assert ps.stale_since is not None
         assert ps.prev_distance_m is None  # baseline NOT restored
 
+    async def test_old_store_beyond_grace_does_not_restore_display_values(self):
+        """n=3: values saved longer ago than the grace window are not shown as current."""
+        from datetime import timedelta
+
+        from homeassistant.util import dt as dt_util
+
+        coord, k = self._make_coord_with_store(
+            {
+                "person.alice__person.bob": {
+                    "proximity_duration_s": 7.0,
+                    "distance_m": 42.5,
+                    "direction": "approaching",
+                    "last_proximity": True,
+                    "saved_at": (dt_util.now() - timedelta(days=1)).isoformat(),
+                }
+            }
+        )
+        coord._grace_window_s = 900.0
+        await coord._async_load_state()
+        ps = coord._pair_states[k]
+        assert ps.distance_m is None
+        assert ps.direction is None
+        assert ps.last_proximity is False
+        assert ps.stale_since is None
+        assert ps.proximity_duration_s == 7.0  # counters still restored
+
+    async def test_recent_store_within_grace_restores_display_values(self):
+        from datetime import timedelta
+
+        from homeassistant.util import dt as dt_util
+
+        coord, k = self._make_coord_with_store(
+            {
+                "person.alice__person.bob": {
+                    "distance_m": 42.5,
+                    "saved_at": (dt_util.now() - timedelta(seconds=60)).isoformat(),
+                }
+            }
+        )
+        coord._grace_window_s = 900.0
+        await coord._async_load_state()
+        assert coord._pair_states[k].distance_m == 42.5
+
     async def test_restore_display_values_handles_none_speed_and_eta(self):
         coord, k = self._make_coord_with_store(
             {

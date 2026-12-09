@@ -1506,6 +1506,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         if self._unloaded or self.hass.is_stopping:
             return
         payload: dict = {}
+        saved_at = dt_util.now().isoformat()
         for k, ps in self._pair_states.items():
             today = ps.today_reset_date
             payload[f"{k[0]}__{k[1]}"] = {
@@ -1523,6 +1524,8 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 ),
                 "proximity_since": (ps.proximity_since.isoformat() if ps.proximity_since else None),
                 "prev_calc_time": (ps.prev_calc_time.isoformat() if ps.prev_calc_time else None),
+                # Age of the display values below: load skips them once older than grace.
+                "saved_at": saved_at,
                 # Persist last-known display values so sensors show them immediately
                 # after restart (inside a grace window) instead of unknown until the
                 # first live tick rebuilds them.
@@ -1623,7 +1626,14 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 # is still offline at boot, the stale value is shown for at most
                 # GRACE_WINDOW_S and then honestly goes unknown, instead of lingering
                 # indefinitely until the first live tick. A good first tick clears it.
-                stored_distance = blob.get("distance_m")
+                # Values older than the grace window are not shown as current (old stores
+                # without saved_at keep the previous behaviour).
+                saved_at_str = blob.get("saved_at")
+                display_too_old = bool(saved_at_str) and (
+                    (now_load - datetime.fromisoformat(saved_at_str)).total_seconds()
+                    > self._grace_window_s
+                )
+                stored_distance = None if display_too_old else blob.get("distance_m")
                 if stored_distance is not None:
                     ps.distance_m = float(stored_distance)
                     ps.last_bucket = blob.get("last_bucket")

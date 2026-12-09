@@ -1831,6 +1831,36 @@ class TestCoordinatorLifecycle:
         assert coord._unloaded is False
         coord.async_unload()  # exercises the stop-unsub remover
 
+    async def test_stop_event_cancels_pending_debounce_end_to_end(self, hass):
+        # Real Debouncer + real bus event (no mocks of the shutdown wiring): a state
+        # change leaves a debounce pending, HA stop is fired, and when the timer
+        # would have elapsed neither recalculate nor Store.async_save may run.
+        from unittest.mock import AsyncMock
+
+        from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+        from homeassistant.util import dt as dt_util
+        from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+        coord = self._make_coord(hass)
+        coord._debounce_s = 5.0
+        await coord.async_setup()
+        coord._store.async_save = AsyncMock()
+        with patch.object(coord, "async_recalculate", new=AsyncMock()) as recalc:
+            # setup bound the original function into the Debouncer: rebind to the mock
+            coord._debouncer.function = recalc
+            hass.states.async_set("person.alice", "home", {"latitude": 1.0, "longitude": 1.0})
+            await hass.async_block_till_done()
+
+            hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+            await hass.async_block_till_done()
+            async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=60))
+            await hass.async_block_till_done()
+
+            recalc.assert_not_called()
+        coord._store.async_save.assert_not_called()
+        assert coord._unloaded is True
+        coord.async_unload()  # drop the 1-minute tick timer (STOP does not unsubscribe it)
+
     async def test_save_state_skips_when_unloaded(self, hass):
         # _unloaded is load-bearing: it blocks the save across the whole stop
         # sequence, including not_running/stopped where is_stopping is False.

@@ -1273,11 +1273,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                         )
                 else:
                     # Same-day expiry. In-hold ticks credited each active tick up to
-                    # prev_calc_time_snapshot; gap from hold_until to now credited here.
-                    # (window from last active tick → hold_until is intentionally not
-                    # credited — it was GPS-silent time with no confirmed position.)
+                    # prev_calc_time_snapshot; credit from there (not hold_until) to now so
+                    # the counters match proximity_duration_s, which spans the whole window.
+                    # No snapshot (fresh start) -> fall back to hold_until.
                     if hold_until is not None:
-                        gap_s = max(0.0, (now - hold_until).total_seconds())
+                        gap_start = min(prev_calc_time_snapshot or hold_until, hold_until)
+                        gap_s = max(0.0, (now - gap_start).total_seconds())
                         if gap_s > 0:
                             ps.today_proximity_seconds += gap_s
                             # ponytail: distance_m always set at line 638 before this block

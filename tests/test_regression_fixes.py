@@ -253,6 +253,33 @@ class TestAsyncMigrateEntry:
         assert fn(already) is None
 
     @pytest.mark.asyncio
+    async def test_unique_id_migration_keeps_group_level_refresh_button(self):
+        """n=5: the Refresh button's unique_id is group-level, same in v1 and now."""
+        from custom_components.entity_distance import async_migrate_entry
+
+        hass = MagicMock()
+        hass.config_entries = MagicMock()
+        captured_fn = {}
+
+        async def _capture_migrate(h, entry_id, fn):
+            captured_fn["fn"] = fn
+
+        entry = MagicMock()
+        entry.version = 1
+        entry.entry_id = "ENTRY1"
+        entry.data = {"entity_a": "person.alice", "entity_b": "person.bob"}
+
+        with patch(
+            "custom_components.entity_distance.er.async_migrate_entries",
+            side_effect=_capture_migrate,
+        ):
+            await async_migrate_entry(hass, entry)
+
+        refresh = MagicMock()
+        refresh.unique_id = "ENTRY1_refresh"
+        assert captured_fn["fn"](refresh) is None
+
+    @pytest.mark.asyncio
     async def test_unique_id_migration_skips_unrelated_entries(self):
         from custom_components.entity_distance import async_migrate_entry
 

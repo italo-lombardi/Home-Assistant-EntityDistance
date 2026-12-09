@@ -119,6 +119,8 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             if not uid.startswith(entry_id_prefix):
                 return None
             suffix = uid[len(entry_id_prefix) :]
+            if suffix == "refresh":
+                return None  # group-level button: same unique_id since v0.1.0, never pair-prefixed
             if "__" in suffix and "." in suffix.split("__")[0]:
                 return None
             return {"new_unique_id": f"{entry_id_prefix}{pair_prefix}{suffix}"}

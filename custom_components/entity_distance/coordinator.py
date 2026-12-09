@@ -1185,14 +1185,17 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                         ps.today_zone_seconds[_hold_bucket] = (
                             ps.today_zone_seconds.get(_hold_bucket, 0.0) + _hold_elapsed_s
                         )
-                ps.prev_distance_m = dist_m
                 ps.prev_calc_time = now
-                # F1: advance the direction baseline during hold too, so the expiry tick
-                # (hold_just_expired) can compute a delta (0 if stationary, or the real
-                # move during silence) instead of skipping direction for want of a
-                # baseline. Mirrors the prev_* advance above.
-                ps.last_fix_distance_m = dist_m
-                ps.last_fix_time = now
+                # K15: not when the distance is a zone-centroid value (zone fallback) or a
+                # rejected teleport — the null-out above must survive the hold.
+                if not (zone_fallback_a or zone_fallback_b or direction_teleport_rejected):
+                    ps.prev_distance_m = dist_m
+                    # F1: advance the direction baseline during hold too, so the expiry tick
+                    # (hold_just_expired) can compute a delta (0 if stationary, or the real
+                    # move during silence) instead of skipping direction for want of a
+                    # baseline. Mirrors the prev_* advance above.
+                    ps.last_fix_distance_m = dist_m
+                    ps.last_fix_time = now
                 return ps
             # Hold expired — credit elapsed proximity time if session still open,
             # then advance proximity_since to now (fresh session start post-hold).

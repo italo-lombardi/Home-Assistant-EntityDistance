@@ -301,7 +301,7 @@ class ReliableBinarySensor(
 ):
     _object_id_domain = "binary_sensor"
     """On while both sides of the pair have ≥ min_updates_reliable fresh GPS fixes
-    in the rolling window. Surfaces the same signal that used to ride along as the
+    in the fixed (tumbling) window. Surfaces the same signal that used to ride along as the
     `reliable: bool` field in the (now-removed) bus-event payload, so automations
     can gate on data confidence via a state-change trigger."""
 

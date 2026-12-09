@@ -1431,7 +1431,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
     def _advance_window(
         self, count: int, window_start: datetime | None, now: datetime
     ) -> tuple[int, datetime]:
-        """Advance the rolling-window update counter for one side of a pair.
+        """Advance the fixed (tumbling) window update counter for one side of a pair.
 
         Returns (new_count, new_window_start). When the window is unset or
         elapsed past `_updates_window_s`, the count restarts at 1 and the
@@ -1445,7 +1445,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         return count + 1, window_start
 
     def is_reliable(self, ps: PairState, now: datetime | None = None) -> bool:
-        """True when both sides have ≥ min_updates_reliable fixes in the rolling window.
+        """True when both sides have ≥ min_updates_reliable fixes in the fixed (tumbling) window.
 
         Zone entities never emit state_changed (no update counter advances), so a
         zone side is treated as always passing. For non-zone sides, an elapsed

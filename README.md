@@ -36,7 +36,7 @@ Track the distance between any two or more entities — people, devices, or zone
 - **GPS accuracy filter** — a fix with poor accuracy invalidates the pair like a signal loss (default limit 300 m, tolerates normal mobile GPS noise)
 - **Speed filter** — treat physically implausible location jumps as invalid until they become plausible; accuracy-adjusted to ignore GPS bounce in same vehicle
 - **HA 2026.7 compatible** — sensors stay valid when a person is home via WiFi/BT presence scanner (zone coordinate fallback); direction, approach speed and ETA still work for a partner approaching them
-- **Reliability tracking** — require a minimum number of location updates within a fixed 30-minute window before the 'In Proximity' sensor turns ON
+- **Reliability tracking** — require a minimum number of updates (any state or attribute update of the tracker) within a fixed 30-minute window before the 'In Proximity' sensor turns ON
 - **Diagnostic sensors** — GPS accuracy, last update, update count (last 30 min) per tracked entity
 - **Refresh button** — force immediate mobile app location update
 - **Reset proximity duration button** — zero the cumulative proximity-duration counter and start a fresh count
@@ -107,8 +107,8 @@ Only shown when "Configure advanced filters" is enabled in Step 2.
 | Wait before reacting (s) | 0 | Wait this many seconds after a location update before recalculating. Reduces rapid toggling on bouncy GPS. 0 = instant |
 | Display grace window (s) | 900 | How long to show last-known sensor values after GPS signal is lost before reporting `unavailable`. Range: 60–3600 s |
 | Max speed filter (km/h) | 1000 | Treat location updates that imply movement faster than this speed as invalid (handled like a signal loss, see above) — catches GPS teleport jumps. Speed is measured from the last time the pair distance moved beyond GPS noise, so a phone that reports rarely is not penalised; a rejected position is re-checked on every update and accepted once it becomes physically plausible. 0 = location filter off; direction, approach speed and ETA still ignore jumps above 1000 km/h |
-| Only trigger when data is reliable | Off | Require enough location updates (see below) before turning the 'In Proximity' sensor ON |
-| Consecutive updates required for reliability | 3 | Number of location updates each tracked entity must send within the current fixed 30-minute window before data is considered reliable. This is a plain count per window — updates are not checked for being consecutive or consistent with each other. The count restarts when a window ends, so a slow tracker can drop back to unreliable at a window boundary until it has sent that many updates again |
+| Only trigger when data is reliable | Off | Require enough updates (see below) before turning the 'In Proximity' sensor ON |
+| Consecutive updates required for reliability | 3 | Number of updates (any state or attribute update of the tracker, not only a new position) each tracked entity must send within the current fixed 30-minute window before data is considered reliable. This is a plain count per window — updates are not checked for being consecutive or consistent with each other. The count restarts when a window ends, so a slow tracker can drop back to unreliable at a window boundary until it has sent that many updates again |
 | GPS silence before freeze (s) | 600 | If all tracked entities stop sending GPS updates for this long, proximity state is frozen. Range: 60–3600 s |
 | Proximity freeze duration (s) | 60 | How long to hold proximity state frozen after GPS silence is detected. Range: 0–300 s |
 | Max vertical GPS error (m) | 0 (off) | When above 0, a GPS altitude is dropped (altitude sensors show `unknown`) if the device's vertical GPS error exceeds this value. Does not apply to the HA instance elevation used as the `home` fallback. Range: 0–500 m |
@@ -163,13 +163,13 @@ Each configured group creates one HA device (the group) with per-pair sub-device
 | Altitude (Name A) | Altitude of entity A in metres. Read from source device tracker for `person.*` entities | — |
 | Altitude (Name B) | Altitude of entity B in metres | — |
 | Elevation Difference | Signed altitude difference B−A in metres. Positive = B is higher. Includes `altitude_a_m`, `altitude_b_m`, and `altitude_threshold_m` attributes | — |
-| Last Update (Name A) | Timestamp of last location change for entity A | `timestamp` |
-| Last Update (Name B) | Timestamp of last location change for entity B | `timestamp` |
-| Update Count Last N min (Name A) | Location updates in the current N-minute window (N = 30 by default) for entity A | — |
-| Update Count Last N min (Name B) | Location updates in the current N-minute window for entity B | — |
+| Last Update (Name A) | Timestamp of the last state or attribute update received from entity A (any update counts, including attribute-only ones such as battery level) | `timestamp` |
+| Last Update (Name B) | Timestamp of the last state or attribute update received from entity B (any update counts, including attribute-only ones such as battery level) | `timestamp` |
+| Update Count Last N min (Name A) | State or attribute updates in the current N-minute window (N = 30 by default) for entity A — not only position changes; `unknown`/`unavailable` do not count | — |
+| Update Count Last N min (Name B) | State or attribute updates in the current N-minute window for entity B — not only position changes; `unknown`/`unavailable` do not count | — |
 | State (Name A) | State of entity A (e.g. home, not_home, zone name). `unavailable` once the pair is invalid and outside the display grace window. See [State](#state-entity-a--b) | — |
 | State (Name B) | State of entity B — same rules as State (Name A) | — |
-| Today Unaccounted Time | Today's elapsed minutes minus sum of bucket times — captures HA-down windows, invalid GPS, and pre-setup time on install day | `duration` |
+| Today Unaccounted Time | Today's elapsed minutes minus sum of bucket times — captures invalid ticks (GPS unavailable, filters, resync hold) and pre-setup time on install day; HA downtime is credited to the current zone bucket after a restart, see [Today Unaccounted Time](#today-unaccounted-time) | `duration` |
 | Settings | Diagnostic snapshot: proximity threshold, zone boundaries, debounce. State: `proximity ≤ Xm (zone) · zones vn/n/m/f · debounce Xs`. Full config in attributes; the per-pair sensor also carries `entity_a` / `entity_b`, which the Lovelace cards use to discover pairs (it stays available when the distance sensor goes unavailable) | — |
 
 > GPS Accuracy, GPS Speed, GPS Heading, GPS Vertical Accuracy, Last Update, and Update Count are diagnostic sensors — they are enabled and recorded, and appear under the **Diagnostic** section of the device page (they are left out of auto-generated dashboards).
@@ -341,7 +341,7 @@ On each update, `elapsed = now − prev_calc_time` is added to the matching buck
 
 ### Update Count (Last 30 min)
 
-Fixed-window counter (not a sliding window). The first update starts a 30-minute (1800 s) window; each further update for that entity inside the window adds 1, and the first update after the window has elapsed restarts the count at 1 and opens a new window. Any valid state change counts (including attribute-only updates), `unknown`/`unavailable` do not. Reliable is ON when both entities have at least the configured number of updates in their current window (zones always pass).
+Fixed-window counter (not a sliding window). The first update starts a 30-minute (1800 s) window; each further update for that entity inside the window adds 1, and the first update after the window has elapsed restarts the count at 1 and opens a new window. Any state or attribute update of the tracker counts (attribute-only updates such as battery level included), `unknown`/`unavailable` do not. Reliable therefore measures that the device is actively reporting, not that every update carried a new position. Reliable is ON when both entities have at least the configured number of updates in their current window (zones always pass).
 
 ### In Proximity (Binary Sensor)
 
@@ -357,7 +357,9 @@ Mirrors `hass.states[entity_id].state` for person, device_tracker and sensor ent
 unaccounted_minutes = ((now − today_midnight).total_seconds() − sum(today_zone_seconds)) / 60
 ```
 
-Measures how many minutes of today are not credited to any zone bucket. Typically caused by HA being down, the pair being invalidated (GPS unavailable, accuracy filter, resync hold), or — on day 1 — by setup happening after midnight (tracking starts mid-day, so the pre-setup hours are legitimately unaccounted by definition). The `tracking_started` attribute exposes when the pair was first set up so a large initial value has obvious context. Clamps to `0` if accounted time exceeds elapsed (cannot go negative).
+Measures how many minutes of today are not credited to any zone bucket. Typically caused by the pair being invalidated (GPS unavailable, accuracy filter, speed filter, resync hold) or — on day 1 — by setup happening after midnight (tracking starts mid-day, so the pre-setup hours are legitimately unaccounted by definition).
+
+**Home Assistant downtime is mostly not unaccounted.** The last calculation time is saved and restored, so after a restart the gap since that saved time is credited to a zone bucket: the bucket of the first valid reading, or — if the pair was in proximity when HA stopped — the last saved bucket, together with Proximity Duration and Today Proximity Time. After a restart on a later day the credit starts at midnight. Only invalid ticks, hours before the pair was set up, and any time before the saved timestamp stay unaccounted (a pair that was not in proximity and whose first reading after the restart is invalid gets nothing credited for the downtime). This is intentional (since v0.2.5): the pair is assumed to have stayed where it was last seen.
 
 ### Live Updates
 
@@ -391,7 +393,7 @@ waiting for the next GPS fix.
 | `entity_distance_enter_unreliable` | `binary_sensor.<pair>_in_proximity` `off → on` while `binary_sensor.<pair>_reliable` is `off` (e.g. as a `condition:`) |
 | `entity_distance_update` | `sensor.<pair>_distance` state change (or any per-pair sensor) |
 
-The `reliable` flag that used to ride in the event payload is now a dedicated `binary_sensor.<pair>_reliable` — on when both sides have submitted at least `min_updates_reliable` location updates in the current fixed 30-minute window.
+The `reliable` flag that used to ride in the event payload is now a dedicated `binary_sensor.<pair>_reliable` — on when both sides have submitted at least `min_updates_reliable` updates (any state or attribute update) in the current fixed 30-minute window.
 
 ### Migrating an existing `entity_distance_*` automation
 

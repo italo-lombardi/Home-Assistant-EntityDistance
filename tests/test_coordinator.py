@@ -4042,6 +4042,39 @@ class TestDirectionFixBaselineAndConfidentMove:
 
         assert result.today_zone_seconds == {"far": 300.0}
 
+    def _entry_tick(self, was_close: bool):
+        """One valid tick 60s after a baseline tick, ending inside the entry threshold."""
+        from unittest.mock import patch
+
+        from tests.conftest import make_state
+
+        coordinator = self._coord()
+        k = pair_key("person.alice", "person.bob")
+        ps = coordinator._pair_states[k]
+        now = datetime.now().astimezone()
+        ps.today_reset_date = now.date()
+        ps.prev_calc_time = now - timedelta(seconds=60)
+        ps.prev_distance_m = 55.0 if was_close else 1100.0
+        ps.proximity = was_close
+        ps.proximity_since = (now - timedelta(seconds=60)) if was_close else None
+        coordinator.hass.states.get.side_effect = lambda eid: make_state(
+            eid, 51.5, -0.1, accuracy=20.0
+        )
+        with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=55.0):
+            return coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
+
+    def test_entry_tick_interval_is_not_proximity_time_and_uses_previous_bucket(self):
+        """ED-B5: the 60 s before the pair got close were spent far apart, not together."""
+        result = self._entry_tick(was_close=False)
+        assert result.proximity is True
+        assert result.today_proximity_seconds == 0.0
+        assert result.today_zone_seconds == {"mid": 60.0}
+
+    def test_tick_while_already_close_still_counts_as_proximity_time(self):
+        result = self._entry_tick(was_close=True)
+        assert result.today_proximity_seconds == 60.0
+        assert result.today_zone_seconds == {"very_near": 60.0}
+
     def test_zero_interval_fix_holds_direction(self):
         """F5: a real-fix interval below DIRECTION_MIN_INTERVAL_S (here delta_s==0) computes
         no direction/speed and HOLDS the last committed direction instead of nulling it —

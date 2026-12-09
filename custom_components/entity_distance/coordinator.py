@@ -1343,10 +1343,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # time-at-distance for each zone, not time-in-proximity-at-distance.
             # On EXIT tick, _elapsed_s covers time when pair was inside threshold —
             # use prev_distance_m_snapshot (the proximity-era distance) for the bucket.
+            # ED-B5: on the ENTRY tick it covers the time before the pair got close, so
+            # it takes the previous bucket too and is not proximity time (below).
             bucket_for_elapsed = calc_bucket(
                 (
                     prev_distance_m_snapshot
-                    if was_proximity and prev_distance_m_snapshot is not None
+                    if (was_proximity or ps.proximity) and prev_distance_m_snapshot is not None
                     else dist_m
                 ),
                 self._bucket_thresholds,
@@ -1354,7 +1356,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             ps.today_zone_seconds[bucket_for_elapsed] = (
                 ps.today_zone_seconds.get(bucket_for_elapsed, 0.0) + _elapsed_s
             )
-            if ps.proximity or was_proximity:
+            if was_proximity:
                 ps.today_proximity_seconds += _elapsed_s
 
         return ps

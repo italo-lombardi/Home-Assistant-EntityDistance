@@ -223,3 +223,35 @@ test("pair editor: absent default-on key renders checked, default-off unchecked"
   assert.match(ed._checkRow("show_entity_states", "L").__html, /\.checked=false/);
   assert.match(ed._checkRow("show_altitude", "L").__html, /\.checked=true/);
 });
+
+// ── no-signal badge ──────────────────────────────────────────────────────────
+
+function renderPair(proxState) {
+  const Card = classes["entity-distance-pair-card"];
+  const card = new Card();
+  card.setConfig({ slug: "alice_bob", show_last_seen: true });
+  card.hass = {
+    states: {
+      "binary_sensor.alice_bob_in_proximity": { state: proxState, attributes: {} },
+      "sensor.alice_bob_distance": {
+        state: "1500",
+        attributes: { friendly_name: "Alice & Bob Distance" },
+      },
+    },
+  };
+  return card.render().__html;
+}
+
+test("pair badge: on -> In Proximity, off -> Not in Proximity", () => {
+  assert.match(renderPair("on"), /prox-badge on">\s*In Proximity/);
+  assert.match(renderPair("off"), /prox-badge off">\s*Not in Proximity/);
+});
+
+test("pair badge: unavailable/unknown -> neutral No signal, no Together now", () => {
+  for (const st of ["unavailable", "unknown"]) {
+    const out = renderPair(st);
+    assert.match(out, /prox-badge nosignal">\s*No signal/);
+    assert.doesNotMatch(out, /Not in Proximity|In Proximity|Together now/);
+  }
+  assert.match(renderPair("on"), /Together now/);
+});

@@ -294,6 +294,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
     }
     .prox-badge.on  { background: #4caf5022; color: var(--edpc-proximity-on);  border: 1px solid #4caf5055; }
     .prox-badge.off { background: #9e9e9e18; color: var(--edpc-proximity-off); border: 1px solid #9e9e9e44; }
+    .prox-badge.nosignal { background: #9e9e9e18; color: var(--secondary-text-color); border: 1px solid #9e9e9e44; }
 
     .divider { height: 1px; background: var(--edpc-divider); margin: 0 16px; }
 
@@ -607,6 +608,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
 
       const c = this._config;
       const isProx = proxState.state === "on";
+      const noSignal = proxState.state === "unavailable" || proxState.state === "unknown";
       const title = c.title || _pairLabel(this.hass, slug);
       const ampIdx = title.indexOf(" & ");
       const boldTitle = ampIdx >= 0
@@ -671,8 +673,8 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
               <span class="pair-title-text">${boldTitle}</span>
             </div>
             ${c.show_proximity_badge ? html`
-              <span class="prox-badge ${isProx ? "on" : "off"}">
-                ${isProx ? "In Proximity" : "Not in Proximity"}
+              <span class="prox-badge ${noSignal ? "nosignal" : isProx ? "on" : "off"}">
+                ${noSignal ? "No signal" : isProx ? "In Proximity" : "Not in Proximity"}
               </span>` : nothing}
           </div>
 

@@ -2,7 +2,7 @@
 
 ## [0.5.0] - 2026-12-09
 
-> **Behaviour changes to check your automations against:** GPS Speed values change (Companion m/s is now converted to km/h; other sources are auto-detected, `unknown` until learned). Pair binary sensors go `unavailable` (not `unknown`) after the grace window. New pairs get English entity ids regardless of HA language (existing entities are untouched).
+> **Behaviour changes to check your automations against:** GPS Speed values change (Companion m/s is now converted to km/h; other sources are auto-detected, `unknown` until learned). Pair binary sensors go `unavailable` (not `unknown`) after the grace window. New pairs get English entity ids regardless of HA language (existing entities are untouched). **Requires Home Assistant 2026.8 or newer** (users on 2026.3-2026.7 must update Home Assistant first; this folds in the never-released 0.4.9).
 
 ### Fixed
 
@@ -33,7 +33,7 @@
 - Today proximity and per-zone time no longer under-report after a GPS silence/resync hold: the window up to the hold expiry is now credited the same way as the lifetime proximity duration (previously up to one tick per hold was lost; with a 0 s hold the whole last tick).
 - Speed unit auto-detection now works for trackers that report more often than every 30 s (e.g. Traccar, OwnTracks, GPSLogger): the position anchor is kept until it is 30 s old instead of being replaced on every fix.
 - The speed filter no longer falsely rejects the first fix of a device that was silent for minutes while the other device kept updating; that fix is judged over the device's own silence.
-- After a restart, last-known distance/direction/closing speed/ETA/proximity are no longer shown as current if they were saved longer ago than the grace window (e.g. HA restarted after a day with the phone offline); counters are still restored. Older stores without a timestamp load as before.
+- After a restart, last-known distance/direction/closing speed/ETA/proximity are no longer shown as current if they are older than the grace window (e.g. HA restarted after a day with the phone offline); counters are still restored. The age is measured from when the values were last valid (see the *Restart staleness* entry below), not from when the file was saved. Older stores without a timestamp load as before.
 - Upgrading a v0.1.x install no longer orphans the Refresh Location button or creates a duplicate with a `_2` entity_id: the migration leaves its group-level unique_id untouched.
 - The card auto-registration no longer deletes or rewrites a user-managed Lovelace resource (HACS, `/local/...`) whose URL merely contains the card filename; only `/entity_distance/<card>.js` resources are managed.
 - Settings diagnostic sensor: class docstring now documents the real state format (no behaviour change).
@@ -47,6 +47,8 @@
 - Card picker preview: all three cards now offer a stub config that their `setConfig` accepts even when no pairs exist yet.
 - **Options help texts now match the real behaviour (K08, ED-B6)** — "Updates required for reliability" (formerly "Consecutive updates required...") and "Only trigger when data is reliable" described consecutive, consistent updates. The reliability check is a plain count of any state or attribute update of each tracker inside a fixed 30-minute window. The "Max GPS error radius" help said over-limit fixes are ignored; they are treated like a signal loss (pair marked invalid), and the "Display grace window" help said sensors report `unknown` afterwards; they report `unavailable`. Corrected in the English source and all 28 translations.
 - Proximity Tracking Started and Proximity Rate sensor names are now translated in Danish, Spanish, Italian, Norwegian, Dutch, Polish, Portuguese and Swedish (they were shown in English). Entity IDs are unchanged.
+- **Restart staleness: a pair that had been invalid for hours showed its old values again after a restart** — the saved timestamp was stamped with the save time on every save, so it only measured how long Home Assistant was down. A pair whose tracker had been unavailable for 3 hours (past the grace window) kept re-saving its old distance/direction/proximity with a fresh timestamp, and after a restart they were shown as current for another full grace window. The store now keeps, per pair, when the values were last valid (the moment signal was lost for an invalid pair) and restores them only if that is within the grace window; the restored grace window counts from that moment, so repeated restarts cannot extend it. Stores written by 0.5.0-beta.1 (save time only) and older stores (no timestamp) still load.
+- **Deprecated dict-style `DeviceInfo` mutation (breaks in HA 2027.12)** — pair devices set their parent link with `info["via_device_id"] = ...`. Since HA 2026.11 `DeviceInfo` is a dataclass and item assignment on it logs `Detected that custom integration 'entity_distance' sets DeviceInfo['via_device_id']` and stops working in Home Assistant 2027.12.0. `via_device_id` is now passed as a constructor keyword (only when a group device exists), which works on both the older TypedDict and the dataclass `DeviceInfo`.
 
 ### Changed
 
@@ -62,16 +64,8 @@
 - Pair and avatar cards show a neutral "No signal" badge instead of "Not in Proximity" when the in-proximity sensor is `unavailable` or `unknown`, so missing data no longer looks like "apart".
 - Removed unused translation and icon entries for the GPS Accuracy, Last Update, Update Count and State sensors (and the unused GPS icon entries). These sensors use fixed English names, so nothing changes in the UI.
 - Documentation: GPS Speed and GPS Heading show `0` when the tracker reports zero; they are `unknown` only when the tracker does not report them (speed also while its unit is not yet learned). The Signal loss section now lists exactly which sensors go `unavailable` after the grace window and which keep their value. Automation example 8 now triggers on the elevation difference sensor (above 30 m) instead of the Same Altitude binary sensor, which uses the configured threshold (default 5 m). Added notes that tapping a card node/avatar opens that entity's more-info, that card text is English-only (`Home` / `Away`), and the known limitation that a second config entry with the same pair gets `_2` entity IDs the cards cannot discover.
-
-## [0.4.9] - 2026-12-08
-
-### Fixed
-
-- **Deprecated dict-style `DeviceInfo` mutation (breaks in HA 2027.12)** — pair devices set their parent link with `info["via_device_id"] = ...`. Since HA 2026.11 `DeviceInfo` is a dataclass and item assignment on it logs `Detected that custom integration 'entity_distance' sets DeviceInfo['via_device_id']` and stops working in Home Assistant 2027.12.0. `via_device_id` is now passed as a constructor keyword (only when a group device exists), which works on both the older TypedDict and the dataclass `DeviceInfo`.
-
-### Changed
-
 - **Minimum Home Assistant version raised to 2026.8** — `DeviceInfo` only gained the `via_device_id` key (and `async_get_or_create` the matching parameter) in HA 2026.8. On 2026.3–2026.7 the pair devices' `via_device_id` was rejected by the device registry, contrary to the 0.4.6 note that the API was stable since 2026.3. `hacs.json` and the README badge now require 2026.8.0.
+- Documentation: the distance, altitude and speed sensors are converted by Home Assistant to the user's unit system (US customary shows ft/mi and mph), so the m / km/h values in the README tables and the numeric thresholds in `AUTOMATION_EXAMPLES.md` apply to the sensor's *display* unit. Both docs now say so, and the examples show how to compare in metres with a template. Option name "Updates required for reliability" and the "fixed (tumbling) window" wording now match the code and translations everywhere.
 
 ## [0.4.8] - 2026-11-13
 

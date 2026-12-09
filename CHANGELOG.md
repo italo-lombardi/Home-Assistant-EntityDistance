@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [0.5.0] - 2026-12-09
+
+> **Behaviour changes to check your automations against:** GPS Speed values change (Companion m/s is now converted to km/h; other sources are auto-detected, `unknown` until learned). Pair binary sensors go `unavailable` (not `unknown`) after the grace window. New pairs get English entity ids regardless of HA language (existing entities are untouched).
 
 ### Fixed
 
@@ -17,10 +19,24 @@
 - **Group card printed `unavailable` / `unknown` as a line's zone label (K57)**, and **group discovery could stall or throw for an entity paired with ~16+ others (K79)** — clique search is now capped at 5 entities, the integration's maximum group size.
 - **Avatar card** labelled speed "Approach speed" while diverging (now "Diverging speed" like the pair card) and showed initials instead of the avatar picture unless `entity_a` / `entity_b` were set in the card config, although the pair's entities are known (K59, K60).
 - **`strings.json` was missing the *Reset Proximity Duration* button name** that `translations/en.json` (and every locale) already had (K29); the `already_configured` abort text said "entity pair" although groups of 2-5 entities are supported (K34). A new test keeps `strings.json`, `en.json` and every locale in sync.
+- **Direction after a long outage (K13)** — once a pair had been invalid longer than the display grace window, the old direction baseline was kept. The first fix after e.g. an overnight phone-off was measured against a baseline hours old, giving a bogus ~0.6 km/h closing speed, an ETA pinned at 1440 min and a direction that could commit on one fix. The baseline and direction streak are now dropped when the grace window expires (a short blip inside grace still keeps them).
+- **Last Seen Together `apart_duration_s` stuck at 0.0 (K17)** — for a pair that was in proximity when it went offline, the attribute stayed `0.0` for the whole outage past the grace window. It now counts up from the moment grace expires, so "reunited after N hours" automations work.
+- **Binary sensors `unknown` vs numeric `unavailable` after grace expiry (K28)** — the per-pair binary sensors (In Proximity, Reliable, the five distance-bucket sensors, Same Altitude, Approaching) now go `unavailable` together with the numeric sensors once the grace window has expired, as the 0.4.1 changelog promised. Automations that matched `unknown` on these binary sensors should match `unavailable` (or use `not is_state(..., ['on','off'])`). Same Zone is unchanged (it is always on/off) and so are the group Any/All In Proximity sensors.
+- **Orphan cleanup deleted storage recovery backups (K35)** — the startup purge of leftover storage files also removed the `entity_distance_group_state_<entry_id>.corrupt.<timestamp>` copy that Home Assistant keeps after a corrupted store, for live entries. Those backups are now kept (backups of deleted entries are still cleaned up).
+- **v0.1.x migration (K31, K32)** — a v1 entry with no usable entity data stayed marked as migrated after reporting the error, so the next restart loaded it silently empty; it now stays unmigrated and fails the same way until fixed. Migrated v1 entries also now get the current-format unique ID, so adding the same combination of entities again is correctly rejected as already configured.
+- **Resync hold re-seeded the direction baseline with a zone-centre distance (K15)** — for a pair where one side is home via a presence scanner, the hold kept writing the zone-centroid distance as the direction/speed baseline, so the first GPS fix after the hold could show a false approaching/diverging with a bogus speed and ETA. The baseline is now left empty in that case.
+- **Today counters kept yesterday's values while a pair was unavailable (ED-B4)** — if a pair's entity was unavailable/unknown across midnight and the pair was not in proximity, Today Proximity Time and the Today Zone Time sensors kept showing yesterday's totals until the entity recovered. They now reset at midnight regardless.
+- **Today Proximity Time over-counted by one tick per entry (ED-B5)** — the tick on which a pair came within the proximity distance credited the whole interval since the previous tick (normally up to 60 s, more after a silence) as proximity time and put it in the closer zone bucket. That interval is now booked in the previous zone bucket and not as proximity time, so Today Proximity Time agrees with Proximity Duration.
+- AUTOMATION_EXAMPLES: example 12 used a non-existent ETA entity id, example 8 said "above"/"below" backwards, example 7 used a group id that does not exist for most setups, and example 15's comment misdescribed the time condition. Pair/group id derivation is now explained.
 
 ### Changed
 
 - **CI: the card JS test step now fails when its glob matches no test files** — it previously passed silently with zero tests.
+- Documentation: README, info.md, AUTOMATION_EXAMPLES.md and SECURITY.md brought in line with the code. Direction (15 m floor, two-fix confirmation, 4x confident move, 5 s minimum interval, teleport cap also when the speed filter is off), Approach Speed (noise-budget subtraction), the 24 h ETA cap, Proximity Duration accumulation, the reliability counter (a fixed 30-minute window, not rolling or consecutive), the accuracy and speed filters (treated as signal loss, not ignored), the State sensor (zone rewrite, unavailable outside grace), Diagnostic-section placement of GPS sensors, entity counts (46 per person pair, 49 for a 2-entity group), the Approaching binary sensor, the group Settings sensor, zone-zone pairs, the Max vertical GPS error option, card options (`show_settings`, group `show_state`, `slug`, group `entities` count), the recorder glob example and the supported-versions policy are now described as they actually behave.
+- CI now runs the test suite twice: against the newest supported Home Assistant and against the minimum version declared in `hacs.json` (2026.8). Duplicate push+pull-request runs are cancelled/avoided, and the `ruff` pin lives in `requirements_lint.txt` so Dependabot tracks it.
+- The release workflow now refuses to publish when the tag does not match `manifest.json`, when CI is not green on the tagged commit, or when `CHANGELOG.md` has no entry for the version.
+- Test-suite hardening (no runtime change): a real `EVENT_HOMEASSISTANT_STOP` test against a real debouncer, pinned `unique_id` contract for sensors and binary sensors, a cross-check that the Lovelace cards only read entities the integration creates, stricter commute-direction and corrupt-storage assertions, and the removal of a shadowed pytest config and an unused `cspell.json`.
+- `smoke_v052.py` now checks the rotated old-boot log (`SMOKE_LOG_FILES`) and reports SKIP instead of a vacuous PASS; removed duplicate `smoke_v044.py`; corrected `simulate_movement.py` comments.
 
 ## [0.4.9] - 2026-12-08
 

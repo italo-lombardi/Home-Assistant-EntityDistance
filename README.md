@@ -105,7 +105,7 @@ Only shown when "Configure advanced filters" is enabled in Step 2.
 |-------|---------|-------------|
 | Max GPS error radius (m) | 300 | Maximum GPS uncertainty radius. A fix with worse accuracy is treated like a signal loss: the pair is marked invalid, its open proximity session closes, and the display grace window starts (see [Signal loss & grace window](#signal-loss--grace-window)). Set to 0 to accept all updates |
 | Wait before reacting (s) | 0 | Wait this many seconds after a location update before recalculating. Reduces rapid toggling on bouncy GPS. 0 = instant |
-| Display grace window (s) | 900 | How long to show last-known sensor values after GPS signal is lost before reporting unknown. Range: 60–3600 s |
+| Display grace window (s) | 900 | How long to show last-known sensor values after GPS signal is lost before reporting `unavailable`. Range: 60–3600 s |
 | Max speed filter (km/h) | 1000 | Treat location updates that imply movement faster than this speed as invalid (handled like a signal loss, see above) — catches GPS teleport jumps. Speed is measured from the last time the pair distance moved beyond GPS noise, so a phone that reports rarely is not penalised; a rejected position is re-checked on every update and accepted once it becomes physically plausible. 0 = location filter off; direction, approach speed and ETA still ignore jumps above 1000 km/h |
 | Only trigger when data is reliable | Off | Require enough location updates (see below) before turning the 'In Proximity' sensor ON |
 | Consecutive updates required for reliability | 3 | Number of location updates each tracked entity must send within the current fixed 30-minute window before data is considered reliable. This is a plain count per window — updates are not checked for being consecutive or consistent with each other. The count restarts when a window ends, so a slow tracker can drop back to unreliable at a window boundary until it has sent that many updates again |
@@ -366,7 +366,7 @@ All sensors refresh on a 1-minute timer tick even when entities don't move. This
 When a pair briefly loses a valid GPS fix (a blip, a tunnel, an idle phone), its
 sensors keep showing the **last known value** for the configured grace window
 (default 15 minutes, configurable 1–60 min) instead of flipping straight to
-`unknown`. After that window, they report `unknown`. This prevents intermittent
+`unavailable`. After that window, the numeric sensors and the per-pair binary sensors (In Proximity, Reliable, the distance buckets, Same Altitude, Approaching) all report `unavailable`. This prevents intermittent
 flicker. Staleness is still visible via the **Last Update** sensor and the
 **Reliable** binary sensor. The grace window is configurable in Advanced Filters
 (`grace_window_s`, default 900 s). No proximity time is credited while a pair is
@@ -547,11 +547,11 @@ If auto-registration fails (e.g. YAML-only Lovelace mode), add manually:
 
 ```yaml
 resources:
-  - url: /entity_distance/entity-distance-pair-card.js?0.4.9
+  - url: /entity_distance/entity-distance-pair-card.js?0.5.0
     type: module
-  - url: /entity_distance/entity-distance-avatar-card.js?0.4.9
+  - url: /entity_distance/entity-distance-avatar-card.js?0.5.0
     type: module
-  - url: /entity_distance/entity-distance-group-card.js?0.4.9
+  - url: /entity_distance/entity-distance-group-card.js?0.5.0
     type: module
 ```
 

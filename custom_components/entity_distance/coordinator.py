@@ -688,6 +688,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                             ps.today_zone_seconds.get(ps.last_bucket, 0.0) + post_inv
                         )
                 # same day: today counters already reflect prior ticks via _elapsed_s
+            elif ps.today_reset_date != now.date():
+                # ED-B4: invalid across midnight and not in proximity — roll the day here,
+                # otherwise yesterday's totals stay shown as "today" until the entity recovers.
+                ps.today_proximity_seconds = 0.0
+                ps.today_zone_seconds = {}
+                ps.today_reset_date = now.date()
             if ps.proximity:
                 ps.last_seen_together = now
             ps.proximity = False
@@ -701,8 +707,13 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # otherwise every mid-drive zone-name oscillation restarts the N=2 hysteresis
             # from zero and approaching never latches. Preserve the candidate + the
             # last-fix baseline while inside the display grace window (distance_m present);
-            # only reset when there is no prior data to carry (genuine cold/invalid state).
-            if ps.distance_m is None:
+            # only reset when there is no prior data to carry (genuine cold/invalid state)
+            # or the grace window has expired (K13: a baseline hours old would turn the
+            # first fix after a long outage into a bogus tiny closing speed / 1440 min ETA).
+            # stale_since is None on the first invalid tick, which is still in grace.
+            if ps.distance_m is None or (
+                ps.stale_since is not None and not self.is_within_grace(ps, now)
+            ):
                 ps.direction_candidate = None
                 ps.direction_candidate_count = 0
                 ps.last_fix_distance_m = None
@@ -1180,14 +1191,17 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                         ps.today_zone_seconds[_hold_bucket] = (
                             ps.today_zone_seconds.get(_hold_bucket, 0.0) + _hold_elapsed_s
                         )
-                ps.prev_distance_m = dist_m
                 ps.prev_calc_time = now
-                # F1: advance the direction baseline during hold too, so the expiry tick
-                # (hold_just_expired) can compute a delta (0 if stationary, or the real
-                # move during silence) instead of skipping direction for want of a
-                # baseline. Mirrors the prev_* advance above.
-                ps.last_fix_distance_m = dist_m
-                ps.last_fix_time = now
+                # K15: not when the distance is a zone-centroid value (zone fallback) or a
+                # rejected teleport — the null-out above must survive the hold.
+                if not (zone_fallback_a or zone_fallback_b or direction_teleport_rejected):
+                    ps.prev_distance_m = dist_m
+                    # F1: advance the direction baseline during hold too, so the expiry tick
+                    # (hold_just_expired) can compute a delta (0 if stationary, or the real
+                    # move during silence) instead of skipping direction for want of a
+                    # baseline. Mirrors the prev_* advance above.
+                    ps.last_fix_distance_m = dist_m
+                    ps.last_fix_time = now
                 return ps
             # Hold expired — credit elapsed proximity time if session still open,
             # then advance proximity_since to now (fresh session start post-hold).
@@ -1329,10 +1343,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # time-at-distance for each zone, not time-in-proximity-at-distance.
             # On EXIT tick, _elapsed_s covers time when pair was inside threshold —
             # use prev_distance_m_snapshot (the proximity-era distance) for the bucket.
+            # ED-B5: on the ENTRY tick it covers the time before the pair got close, so
+            # it takes the previous bucket too and is not proximity time (below).
             bucket_for_elapsed = calc_bucket(
                 (
                     prev_distance_m_snapshot
-                    if was_proximity and prev_distance_m_snapshot is not None
+                    if (was_proximity or ps.proximity) and prev_distance_m_snapshot is not None
                     else dist_m
                 ),
                 self._bucket_thresholds,
@@ -1340,7 +1356,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             ps.today_zone_seconds[bucket_for_elapsed] = (
                 ps.today_zone_seconds.get(bucket_for_elapsed, 0.0) + _elapsed_s
             )
-            if ps.proximity or was_proximity:
+            if was_proximity:
                 ps.today_proximity_seconds += _elapsed_s
 
         return ps

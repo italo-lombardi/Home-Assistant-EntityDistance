@@ -348,11 +348,15 @@ class LastSeenTogetherSensor(EntityDistanceSensorBase):
         ps = self._pair
         # Use the same proximity view the rest of the group uses: during the grace
         # window data_valid is False but the pair is still shown as proximate
-        # (last_proximity), so apart_duration must stay 0.0 then too — mirror the
-        # coordinator's _prox() so this attribute never disagrees with the state.
+        # (last_proximity), so apart_duration must stay 0.0 then too. Past grace the
+        # pair is no longer shown, so last_proximity must not pin the gap at 0.0 (K17).
         # ponytail: inline mirror of coordinator._prox (coordinator.py) — one line beats
         # exposing a shared helper; keep in sync if that definition changes.
-        prox = ps.proximity if ps.data_valid else ps.last_proximity
+        prox = (
+            ps.proximity
+            if ps.data_valid
+            else ps.last_proximity and self.coordinator.is_within_grace(ps, dt_util.now())
+        )
         if ps.last_seen_together is None or prox:
             return {"apart_duration_s": 0.0}
         apart_s = max(0.0, (dt_util.now() - ps.last_seen_together).total_seconds())

@@ -722,6 +722,41 @@ class TestResyncSilenceZoneFallback:
 
         assert coord._resync_holding[k] is True
 
+    def test_hold_does_not_reseed_baseline_with_zone_centroid_distance(self):
+        # K15: alice is home via scanner (zone fallback) -> her "position" is the zone
+        # centroid. The hold branch used to re-seed prev_/last_fix_ with that centroid
+        # distance, undoing the zone-fallback null-out and handing the expiry tick a
+        # bogus baseline.
+        person_a = State("person.alice", "home", {})
+        person_b = make_state("person.bob", 51.6, -0.2, accuracy=20)
+        zone = make_zone_state("zone.home", 51.5, -0.1, radius=100)
+        hass = _make_hass(
+            zone_states=[zone],
+            extra={person_a.entity_id: person_a, person_b.entity_id: person_b},
+        )
+        coord = _make_coord_coordinator(
+            entities=["person.alice", "person.bob"],
+            resync_silence_s=600.0,
+            resync_hold_s=60.0,
+            hass=hass,
+        )
+        k = pair_key("person.alice", "person.bob")
+        ps = coord._pair_states[k]
+        now = datetime.now().astimezone()
+        ps.last_update_a = now - timedelta(seconds=700)
+        ps.last_update_b = now - timedelta(seconds=700)
+
+        with patch(
+            "custom_components.entity_distance.coordinator.ha_distance",
+            return_value=100.0,
+        ):
+            coord._calc_pair(ps, "person.alice", "person.bob", now, set())
+
+        assert coord._resync_holding[k] is True
+        assert ps.prev_distance_m is None
+        assert ps.last_fix_distance_m is None
+        assert ps.last_fix_time is None
+
     def test_true_zone_entity_still_skips_resync(self):
         # zone.home as entity_b (real zone entity) — resync must not fire
         # when the person side (alice) is fresh.

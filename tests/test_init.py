@@ -725,6 +725,31 @@ class TestPurgeOrphanedStorage:
         assert active.exists()
 
     @pytest.mark.asyncio
+    async def test_keeps_corrupt_backup_of_live_entry_deletes_orphan_backup(self, tmp_path):
+        # K35: HA Store renames an unreadable file to <key>.corrupt.<ts>; the backup of a
+        # live entry must survive, while the backup of a deleted entry is still purged.
+        from custom_components.entity_distance import _async_purge_orphaned_storage
+
+        storage_dir = tmp_path / ".storage"
+        storage_dir.mkdir()
+        live_bak = storage_dir / f"{DOMAIN}_group_state_LIVEENTRY.corrupt.2026-01-01T00:00:00"
+        dead_bak = storage_dir / f"{DOMAIN}_group_state_deadbeef.corrupt.2026-01-01T00:00:00"
+        live_bak.write_text("{")
+        dead_bak.write_text("{")
+
+        entry = MagicMock()
+        entry.entry_id = "LIVEENTRY"
+        hass = MagicMock()
+        hass.config.path.return_value = str(storage_dir)
+        hass.config_entries.async_entries.return_value = [entry]
+        hass.async_add_executor_job = AsyncMock(side_effect=lambda fn, *a: fn(*a))
+
+        await _async_purge_orphaned_storage(hass)
+
+        assert live_bak.exists()
+        assert not dead_bak.exists()
+
+    @pytest.mark.asyncio
     async def test_missing_storage_dir_no_error(self, tmp_path):
         from custom_components.entity_distance import _async_purge_orphaned_storage
 

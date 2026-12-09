@@ -154,9 +154,9 @@ Each configured group creates one HA device (the group) with per-pair sub-device
 | Estimated Arrival Time | Minutes until together (only when approaching) | `duration` |
 | GPS Accuracy (Name A) | GPS fix accuracy of entity A in meters | `distance` |
 | GPS Accuracy (Name B) | GPS fix accuracy of entity B in meters | `distance` |
-| GPS Speed (Name A) | GPS-reported ground speed of entity A in km/h (unit auto-detected, see below). `unknown` when stationary, not provided, or the unit is not yet known | `speed` |
+| GPS Speed (Name A) | GPS-reported ground speed of entity A in km/h (unit auto-detected, see below). Shows `0` when the tracker reports zero speed; `unknown` when the tracker does not provide speed, or the unit is not yet known | `speed` |
 | GPS Speed (Name B) | GPS-reported ground speed of entity B in km/h | `speed` |
-| GPS Heading (Name A) | GPS compass bearing of entity A (0–360°, clockwise from North). `unknown` when stationary or not provided | — |
+| GPS Heading (Name A) | GPS compass bearing of entity A (0–360°, clockwise from North). A reported course of `0` is shown as `0`; `unknown` when the tracker does not provide a (valid) course | — |
 | GPS Heading (Name B) | GPS compass bearing of entity B | — |
 | GPS Vertical Accuracy (Name A) | Vertical GPS accuracy of entity A in meters. Qualifies altitude readings — typical consumer GPS ±10–30 m | `distance` |
 | GPS Vertical Accuracy (Name B) | Vertical GPS accuracy of entity B in meters | `distance` |
@@ -286,8 +286,8 @@ Reads the `altitude` attribute (metres, WGS-84) directly from each entity's sour
 
 These are **diagnostic sensors** (shown under the **Diagnostic** section of the device page, enabled by default). They expose raw GPS telemetry from each entity's device tracker:
 
-- **GPS Speed** — ground speed in km/h from the `speed` attribute. `unknown` when stationary or not reported. Home Assistant gives `speed` no unit, so the unit is handled automatically: Companion app trackers report m/s and are converted; for any other source (GPSLogger, Traccar, …) the unit is learned from the tracker's own movement (m/s vs km/h) after about 8 position updates while it travels, and the sensor stays `unknown` until then or if the unit can't be told apart (e.g. knots or mph). The unit is re-learned after a restart.
-- **GPS Heading** — compass bearing 0–360° (clockwise from North) from the `course` attribute. `unknown` when stationary or not reported.
+- **GPS Speed** — ground speed in km/h from the `speed` attribute. Shows `0` when the tracker reports zero speed (stationary); `unknown` when the attribute is not reported (or invalid, e.g. negative). Home Assistant gives `speed` no unit, so the unit is handled automatically: Companion app trackers report m/s and are converted; for any other source (GPSLogger, Traccar, …) the unit is learned from the tracker's own movement (m/s vs km/h) after about 8 position updates while it travels, and the sensor stays `unknown` until then or if the unit can't be told apart (e.g. knots or mph). The unit is re-learned after a restart.
+- **GPS Heading** — compass bearing 0–360° (clockwise from North) from the `course` attribute. `unknown` when the attribute is not reported (or invalid, e.g. negative); a reported `0` is shown as `0`.
 - **GPS Vertical Accuracy** — vertical GPS fix quality in metres from the `vertical_accuracy` attribute. Use this to qualify altitude readings: an elevation difference is only meaningful when both vertical accuracies are low.
 
 **Platform availability:** iOS Companion App reports speed, course, and vertical_accuracy on every GPS update. Android Companion App reports speed and course; vertical_accuracy may be absent on some devices. `unknown` on these sensors is normal and expected.
@@ -370,7 +370,7 @@ All sensors refresh on a 1-minute timer tick even when entities don't move. This
 When a pair briefly loses a valid GPS fix (a blip, a tunnel, an idle phone), its
 sensors keep showing the **last known value** for the configured grace window
 (default 15 minutes, configurable 1–60 min) instead of flipping straight to
-`unavailable`. After that window, the numeric sensors and the per-pair binary sensors (In Proximity, Reliable, the distance buckets, Same Altitude, Approaching) all report `unavailable`. This prevents intermittent
+`unavailable`. After that window these report `unavailable`: Distance, Proximity Zone, Proximity Zone Number, Direction, Direction Level, Approach Speed, Estimated Arrival Time, Altitude, Elevation Difference, the GPS Accuracy / Speed / Heading / Vertical Accuracy sensors, State (Name A/B), and the per-pair binary sensors In Proximity, Reliable, the distance buckets, Same Altitude and Approaching. The time and bookkeeping sensors stay available and keep their value: Proximity Duration, Proximity Tracking Started, Proximity Rate, Last Seen Together, Today Proximity / Zone / Unaccounted Time, Last Update and Update Count (and the group Settings and Minimum Distance sensors, plus Same Zone). This prevents intermittent
 flicker. Staleness is still visible via the **Last Update** sensor and the
 **Reliable** binary sensor. The grace window is configurable in Advanced Filters
 (`grace_window_s`, default 900 s). No proximity time is credited while a pair is
@@ -424,6 +424,10 @@ reliability gating, and daily summaries.
 ## Lovelace Cards
 
 The integration ships three custom Lovelace cards, automatically registered as resources when the integration loads.
+
+> **Card behaviour notes:** tapping a node (group card) or an avatar (avatar card) opens Home Assistant's more-info dialog for that entity itself (person, device tracker or zone), not for the pair. The cards' own UI text is English-only and does not follow the Home Assistant language; entity states are shown as `Home` / `Away` (or the zone name).
+>
+> **Duplicate pairs (known limitation):** if two config entries contain the same pair of entities, Home Assistant gives the second entry's entities `_2`-suffixed entity IDs, and the cards cannot discover them. Avoid configuring the same pair twice, or rename the entity IDs back to the plain suffixes.
 
 > **Entity IDs and Home Assistant language:** the cards find sibling entities by their English entity_id suffix (`sensor.<pair>_distance`, `_proximity_zone`, `_approach_speed`, …). New entities are always registered with English entity IDs, whatever the Home Assistant language. Entities registered by an older version on an instance whose language builds entity IDs from translated names (for example German or Spanish) keep their translated IDs; rename those entity IDs to the English suffixes (or remove and re-add the integration) for the cards to find them.
 

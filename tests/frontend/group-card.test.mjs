@@ -203,3 +203,78 @@ test("shouldUpdate: hidden entities are not expected to have pairs", () => {
   // 2 visible entities -> 1 expected pair, which exists: no discovery scan, no rerender.
   assert.equal(card.shouldUpdate(new Map([["hass", { states }]])), false);
 });
+
+// ── batch j: unit-aware distance, NaN guard, No signal, stale SVG, zone label ─
+
+function fakeWrap() {
+  return {
+    innerHTML: "OLD",
+    style: { height: "300px" },
+    getBoundingClientRect: () => ({ width: 360 }),
+    querySelectorAll: () => [],
+  };
+}
+
+function groupCard(config, states) {
+  const c = new g.classes["entity-distance-group-card"]();
+  c.setConfig({ entities: ["person.a", "person.b"], ...config });
+  c.hass = { states: Object.fromEntries(Object.entries(states).filter(([, s]) => s).map(([id, s]) => [id, { entity_id: id, ...s }])) };
+  const wrap = fakeWrap();
+  c.shadowRoot = { querySelector: () => wrap };
+  return { c, wrap };
+}
+
+const groupStates = (prox, dist) => ({
+  ...pairStates([["a_b", "person.a", "person.b"]]),
+  "sensor.a_b_distance": undefined,
+  "person.a": { state: "Joe's Gym", attributes: { friendly_name: "A" } },
+  "person.b": { state: "not_home", attributes: { friendly_name: "B" } },
+  "binary_sensor.a_b_in_proximity": { state: prox, attributes: {} },
+  ...(dist ? { "sensor.a_b_distance": dist } : {}),
+});
+
+test("group: edge distance honours the sensor's display unit", () => {
+  const { c, wrap } = groupCard({}, groupStates("off", { state: "3281", attributes: { unit_of_measurement: "ft" } }));
+  c._buildSim(360);
+  c._renderSVG();
+  assert.match(wrap.innerHTML, />1\.0 km</);
+});
+
+test("group: missing distance entity gives no NaN label", () => {
+  const { c, wrap } = groupCard({}, groupStates("off", undefined));
+  c._buildSim(360);
+  c._renderSVG();
+  assert.doesNotMatch(wrap.innerHTML, /NaN/);
+});
+
+test("group: hiding down to <2 visible nodes clears the stale SVG and height", () => {
+  const { c, wrap } = groupCard({}, groupStates("off", { state: "10", attributes: {} }));
+  c._buildSim(360);
+  c._config = { ...c._config, hidden_entities: ["person.b"] };
+  c._buildSim(360);
+  c._renderSVG();
+  assert.equal(wrap.innerHTML, "");
+  assert.equal(wrap.style.height, "0");
+});
+
+test("group: node state label is the raw zone name", () => {
+  const { c, wrap } = groupCard({}, groupStates("off", { state: "10", attributes: {} }));
+  c._buildSim(360);
+  c._renderSVG();
+  assert.match(wrap.innerHTML, />Joe's Gym</);
+});
+
+test("group badge: all pairs unavailable/unknown -> No signal, not '0 of N'", () => {
+  for (const st of ["unavailable", "unknown"]) {
+    const out = groupCard({}, groupStates(st)).c.render().__html;
+    assert.match(out, /No signal/);
+    assert.doesNotMatch(out, /in proximity/);
+  }
+  assert.match(groupCard({}, groupStates("off")).c.render().__html, /0 of 1 pair in proximity/);
+  assert.match(groupCard({}, groupStates("on")).c.render().__html, /1 of 1 pair in proximity/);
+});
+
+test("group: getStubConfig yields a config setConfig accepts, even with no pairs", () => {
+  const Card = g.classes["entity-distance-group-card"];
+  assert.doesNotThrow(() => new Card().setConfig(Card.getStubConfig({ states: {} })));
+});

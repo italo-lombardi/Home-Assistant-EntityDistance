@@ -28,7 +28,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
   const haPanel = customElements.get("ha-panel-lovelace");
   if (!haPanel) return;
   const LitElement = Object.getPrototypeOf(haPanel);
-  const { html, svg, nothing } = LitElement.prototype;
+  const { html, nothing } = LitElement.prototype;
 
   const css = LitElement.prototype.css || (() => {
     class CSSResult {
@@ -50,7 +50,6 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
   const SPRING_K = 0.04;
   const DAMPING = 0.72;
   const SETTLE_STEPS = 180;
-  const IDLE_STEPS = 2;
   const IDLE_ALPHA = 0.008;
   const IDLE_TIMEOUT_MS = 6000;
 
@@ -83,6 +82,14 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
     return DIR_ARROWS[dir] || "";
   }
 
+  // Distance sensors carry a device_class, so HA may display them in ft/mi.
+  // Metres from a distance state in its own unit; null if missing/unknown/unavailable/non-numeric.
+  const _TO_M = { m: 1, km: 1000, cm: 0.01, in: 0.0254, ft: 0.3048, yd: 0.9144, mi: 1609.344 };
+  function _distM(s) {
+    const n = parseFloat(_validState(s));
+    return Number.isFinite(n) ? n * (_TO_M[s.attributes?.unit_of_measurement] ?? 1) : null;
+  }
+
   function _formatDistance(m) {
     if (m === null || m === undefined) return "—";
     if (m >= 1000) return `${(m / 1000).toFixed(1)} km`;
@@ -113,12 +120,10 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
     if (!entityId) return null;
     const s = hass.states[entityId];
     if (!s || s.state === "unknown" || s.state === "unavailable") return null;
-    const state = s.state;
-    if (state === "home") return "Home";
-    if (state === "not_home") return "Away";
-    const zone = hass.states[`zone.${state}`];
-    if (zone?.attributes?.friendly_name) return zone.attributes.friendly_name;
-    return state.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+    // A tracker in a zone other than home reports the zone's friendly name as its state.
+    if (s.state === "home") return "Home";
+    if (s.state === "not_home") return "Away";
+    return s.state;
   }
 
   function _encodeAttr(s) {
@@ -392,7 +397,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
 
     static getStubConfig(hass) {
       const groups = _discoverGroups(hass);
-      const entities = groups.length > 0 ? groups[0].entities : [];
+      const entities = groups.length > 0 ? groups[0].entities : ["person.a", "person.b"]; // placeholder: setConfig needs 2+
       return { entities, title: "", fixed_layout: true };
     }
 
@@ -442,10 +447,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
       const pairs = _getPairsForEntities(this.hass, visibleEntities);
       this._pairs = pairs;
 
-      const distanceValues = pairs.map(p => {
-        const s = this.hass.states[`sensor.${p.slug}_distance`];
-        return s && s.state !== "unknown" && s.state !== "unavailable" ? parseFloat(s.state) : null;
-      }).filter(v => v !== null && !isNaN(v));
+      const distanceValues = pairs.map(p => _distM(this.hass.states[`sensor.${p.slug}_distance`])).filter(v => v !== null);
 
       const maxDist = distanceValues.length ? Math.max(...distanceValues) : 10000;
 
@@ -541,7 +543,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
     }
 
     shouldUpdate(changed) {
-      if (changed.has("_config") || changed.has("_nodes")) return true;
+      if (changed.has("_config")) return true;
       if (!this.hass) return false;
       const old = changed.get("hass");
       if (!old) return true;
@@ -620,7 +622,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
 
     _renderSVG() {
       const wrap = this.shadowRoot?.querySelector(".graph-wrap");
-      if (!wrap || !this._nodes.length || !this.hass || !this._config) return;
+      if (!wrap || !this.hass || !this._config) return;
       const hiddenSet = new Set(this._config.hidden_entities || []);
       const width = wrap.getBoundingClientRect().width || 360;
       const nodes = this._nodes.filter(n => !hiddenSet.has(n.id));
@@ -658,7 +660,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
         const dirState = this.hass.states[`sensor.${p.slug}_direction`];
         const zoneState = this.hass.states[`sensor.${p.slug}_proximity_zone`];
         const proxState = this.hass.states[`binary_sensor.${p.slug}_in_proximity`];
-        const distM = distState?.state !== "unknown" && distState?.state !== "unavailable" ? parseFloat(distState?.state) : null;
+        const distM = _distM(distState);
         const zone = _validState(zoneState);
         const inProx = proxState?.state === "on";
         const color = _zoneColor(zone);
@@ -796,6 +798,9 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
         return s?.state === "on";
       }).length;
       const totalPairs = livePairs.length;
+      // Every visible pair has lost signal: say so instead of a misleading "0 of N".
+      const noSignal = totalPairs > 0 && livePairs.every(p =>
+        _validState(this.hass.states[`binary_sensor.${p.slug}_in_proximity`]) === undefined);
       const cardTitle = title || entities.map(e => _personName(this.hass, e)).join(" · ");
       // _renderSVG sets actual height after sim; initial height prevents layout jump
       const initHeight = Math.max(260, (entities?.length || 2) * 80);
@@ -808,7 +813,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
               <span>${cardTitle}</span>
             </div>
             <span class="group-badge ${proxCount > 0 ? "any-prox" : "no-prox"}">
-              ${proxCount} of ${totalPairs} pair${totalPairs !== 1 ? "s" : ""} in proximity
+              ${noSignal ? "No signal" : `${proxCount} of ${totalPairs} pair${totalPairs !== 1 ? "s" : ""} in proximity`}
             </span>
           </div>
           <div class="graph-wrap" style="height:${initHeight}px;overflow:hidden"></div>

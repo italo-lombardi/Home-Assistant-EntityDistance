@@ -281,7 +281,8 @@ def _jump_rejected(label, dist_entity, mover, base_lat, near_m, jump_lon=_LON, e
         )
         if settled:
             break
-    check(f"{label}: pair settled near ({near_m:.0f} m)", settled, str(settled))
+    if not check(f"{label}: pair settled near ({near_m:.0f} m)", settled, str(settled)):
+        return  # never settled: FAIL recorded, nothing meaningful to compare against
     time.sleep(8)
     inject(mover, base_lat + _JUMP_DEG, jump_lon)
     time.sleep(8)

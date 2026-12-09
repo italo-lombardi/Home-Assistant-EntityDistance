@@ -3996,6 +3996,52 @@ class TestDirectionFixBaselineAndConfidentMove:
         assert result.last_fix_distance_m is None
         assert result.last_fix_time is None
 
+    def test_invalidate_rolls_today_counters_at_midnight(self):
+        """ED-B4: a pair that is invalid (not in proximity) across midnight must not keep
+        showing yesterday's Today counters until its entity recovers."""
+        from homeassistant.const import STATE_UNAVAILABLE
+        from homeassistant.core import State
+
+        coordinator = self._coord()
+        k = pair_key("person.alice", "person.bob")
+        ps = coordinator._pair_states[k]
+        now = datetime.now().astimezone()
+        ps.today_reset_date = (now - timedelta(days=1)).date()
+        ps.today_proximity_seconds = 120.0
+        ps.today_zone_seconds = {"far": 300.0}
+
+        state_a = State("person.alice", STATE_UNAVAILABLE)
+        state_b = State("person.bob", "not_home")
+        coordinator.hass.states.get.side_effect = lambda eid: (
+            state_a if eid == "person.alice" else state_b
+        )
+        result = coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
+
+        assert result.data_valid is False
+        assert result.today_reset_date == now.date()
+        assert result.today_proximity_seconds == 0.0
+        assert result.today_zone_seconds == {}
+
+    def test_invalidate_same_day_keeps_today_counters(self):
+        from homeassistant.const import STATE_UNAVAILABLE
+        from homeassistant.core import State
+
+        coordinator = self._coord()
+        k = pair_key("person.alice", "person.bob")
+        ps = coordinator._pair_states[k]
+        now = datetime.now().astimezone()
+        ps.today_reset_date = now.date()
+        ps.today_zone_seconds = {"far": 300.0}
+
+        state_a = State("person.alice", STATE_UNAVAILABLE)
+        state_b = State("person.bob", "not_home")
+        coordinator.hass.states.get.side_effect = lambda eid: (
+            state_a if eid == "person.alice" else state_b
+        )
+        result = coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
+
+        assert result.today_zone_seconds == {"far": 300.0}
+
     def test_zero_interval_fix_holds_direction(self):
         """F5: a real-fix interval below DIRECTION_MIN_INTERVAL_S (here delta_s==0) computes
         no direction/speed and HOLDS the last committed direction instead of nulling it —

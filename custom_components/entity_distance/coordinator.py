@@ -688,6 +688,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                             ps.today_zone_seconds.get(ps.last_bucket, 0.0) + post_inv
                         )
                 # same day: today counters already reflect prior ticks via _elapsed_s
+            elif ps.today_reset_date != now.date():
+                # ED-B4: invalid across midnight and not in proximity — roll the day here,
+                # otherwise yesterday's totals stay shown as "today" until the entity recovers.
+                ps.today_proximity_seconds = 0.0
+                ps.today_zone_seconds = {}
+                ps.today_reset_date = now.date()
             if ps.proximity:
                 ps.last_seen_together = now
             ps.proximity = False

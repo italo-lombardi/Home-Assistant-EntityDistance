@@ -145,10 +145,10 @@
         "name": "Nærhedsvarighed"
       },
       "proximity_tracking_started": {
-        "name": "Proximity Tracking Started"
+        "name": "Nærhedssporing startet"
       },
       "proximity_rate": {
-        "name": "Proximity Rate"
+        "name": "Nærhedsandel"
       },
       "last_seen_together": {
         "name": "Sidst set sammen"

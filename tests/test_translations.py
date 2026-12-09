@@ -68,3 +68,11 @@ def test_no_dead_entity_keys(filename):
         if not any(p.match(key) for p in patterns)
     ]
     assert not dead
+
+
+@pytest.mark.parametrize("lang", ["da", "es", "it", "nb", "nl", "pl", "pt", "sv"])
+@pytest.mark.parametrize("key", ["proximity_tracking_started", "proximity_rate"])
+def test_sensor_name_is_translated(lang, key):
+    en = _load(COMPONENT / "translations" / "en.json")["entity"]["sensor"][key]["name"]
+    name = _load(COMPONENT / "translations" / f"{lang}.json")["entity"]["sensor"][key]["name"]
+    assert name != en

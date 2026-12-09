@@ -145,10 +145,10 @@
         "name": "Nabijheidsduur"
       },
       "proximity_tracking_started": {
-        "name": "Proximity Tracking Started"
+        "name": "Nabijheidsregistratie gestart"
       },
       "proximity_rate": {
-        "name": "Proximity Rate"
+        "name": "Nabijheidspercentage"
       },
       "last_seen_together": {
         "name": "Laatst samen gezien"

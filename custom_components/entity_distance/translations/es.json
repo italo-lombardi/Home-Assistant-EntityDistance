@@ -145,10 +145,10 @@
         "name": "Duración de proximidad"
       },
       "proximity_tracking_started": {
-        "name": "Proximity Tracking Started"
+        "name": "Seguimiento de proximidad iniciado"
       },
       "proximity_rate": {
-        "name": "Proximity Rate"
+        "name": "Tasa de proximidad"
       },
       "last_seen_together": {
         "name": "Visto juntos por última vez"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -41,9 +42,18 @@ _CARD_INSTALLED_KEY = "_card_installed"
 
 
 def _get_version() -> str:
-    manifest = Path(__file__).parent / "manifest.json"
-    with manifest.open() as f:
-        return json.load(f).get("version", "0.0.0")
+    """Lovelace resource cache-buster: manifest version + short hash of the card JS.
+
+    Pre-releases share the final release's manifest version and static files are served
+    with a long max-age, so the version alone leaves browsers on stale card JS.
+    """
+    here = Path(__file__).parent
+    with (here / "manifest.json").open() as f:
+        version = json.load(f).get("version", "0.0.0")
+    digest = hashlib.md5(usedforsecurity=False)
+    for card in sorted((here / "frontend").glob("*.js")):
+        digest.update(card.read_bytes())
+    return f"{version}&{digest.hexdigest()[:8]}"
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:

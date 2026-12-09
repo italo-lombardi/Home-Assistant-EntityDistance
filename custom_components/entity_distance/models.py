@@ -191,6 +191,11 @@ class PairState:
     # last_update_* so the Last Update sensor never shows a synthetic arrival. Transient.
     resync_ref_a: datetime | None = None
     resync_ref_b: datetime | None = None
+    # Arrival before the current pending batch (last_update_* is overwritten at event
+    # time, before the calc). Lets the speed filter measure a silent device's first fix
+    # over its own silence. Transient.
+    prev_update_a: datetime | None = None
+    prev_update_b: datetime | None = None
 
     update_count_a: int = 0
     update_count_b: int = 0

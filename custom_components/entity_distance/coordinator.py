@@ -546,15 +546,20 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # entity (O(1) via reverse index). Counters track valid raw arrivals,
         # decoupled from the calc-pair hold/skip logic — so users see
         # update_count and last_update move together for valid observations.
+        first_of_batch = entity_id not in self._pending_updates
         for k in self._entity_to_pairs.get(entity_id, []):
             ps = self._pair_states[k]
             if entity_id == ps.entity_a_id:
+                if first_of_batch:
+                    ps.prev_update_a = ps.last_update_a
                 ps.last_update_a = now
                 if is_valid_arrival:
                     ps.update_count_a, ps.update_window_start_a = self._advance_window(
                         ps.update_count_a, ps.update_window_start_a, now
                     )
             else:
+                if first_of_batch:
+                    ps.prev_update_b = ps.last_update_b
                 ps.last_update_b = now
                 if is_valid_arrival:
                     ps.update_count_b, ps.update_window_start_b = self._advance_window(
@@ -836,7 +841,18 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             and self._max_speed_kmh > 0
             and abs(dist_m - ps.speed_base_distance_m) > noise_budget_m
         ):
-            delta_s = max(0.0, (now - ps.speed_base_time).total_seconds())
+            # The baseline is re-stamped by EITHER device moving the pair distance, so a
+            # device that was silent and now reports is measured over its own silence
+            # (its arrival before this batch), not the other device's last update.
+            base_time = min(
+                [ps.speed_base_time]
+                + [
+                    pu
+                    for pu, e in ((ps.prev_update_a, entity_a), (ps.prev_update_b, entity_b))
+                    if pu is not None and e in pending
+                ]
+            )
+            delta_s = max(0.0, (now - base_time).total_seconds())
             if delta_s >= 5.0:
                 adjusted_delta_m = abs(dist_m - ps.speed_base_distance_m) - noise_budget_m
                 implied_speed_kmh = adjusted_delta_m / delta_s * 3.6

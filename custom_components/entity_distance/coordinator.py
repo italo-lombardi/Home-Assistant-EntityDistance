@@ -1148,10 +1148,18 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # so not having last_update does not count as staleness.
             if _check_a or _check_b:
                 a_stale = (
-                    _check_a and (now - ps.last_update_a).total_seconds() >= self._resync_silence_s
+                    _check_a
+                    and (
+                        now - max(ps.last_update_a, ps.resync_ref_a or ps.last_update_a)
+                    ).total_seconds()
+                    >= self._resync_silence_s
                 )
                 b_stale = (
-                    _check_b and (now - ps.last_update_b).total_seconds() >= self._resync_silence_s
+                    _check_b
+                    and (
+                        now - max(ps.last_update_b, ps.resync_ref_b or ps.last_update_b)
+                    ).total_seconds()
+                    >= self._resync_silence_s
                 )
                 all_trackable_stale = (not _check_a or a_stale) and (not _check_b or b_stale)
                 if all_trackable_stale and not self._resync_holding.get(k, False):
@@ -1246,13 +1254,13 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 prev_calc_time_snapshot = None
             self._resync_holding[k] = False
             self._resync_hold_until[k] = None
-            # Reset staleness clocks only for non-zone sides so the hold doesn't
-            # re-arm immediately. Zone entities never emit state_changed so stamping
-            # last_update for them gives a misleading "last seen" timestamp.
+            # Re-arm the staleness clocks (hidden resync_ref_*, NOT last_update_*, which
+            # must keep showing the real last arrival) only for non-zone sides so the hold
+            # doesn't re-arm immediately.
             if not _is_zone(state_a):
-                ps.last_update_a = now
+                ps.resync_ref_a = now
             if not _is_zone(state_b):
-                ps.last_update_b = now
+                ps.resync_ref_b = now
 
         # Proximity transitions — after hold check so early-return doesn't leave
         # ps.proximity mutated while the sensor state has not yet been written.

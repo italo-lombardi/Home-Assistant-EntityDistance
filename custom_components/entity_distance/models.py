@@ -180,6 +180,11 @@ class PairState:
     accuracy_b: float | None = None
     last_update_a: datetime | None = None
     last_update_b: datetime | None = None
+    # Hidden resync re-arm clocks: stamped at hold expiry so the hold does not re-arm
+    # immediately. Staleness = now - max(last_update, resync_ref). Kept apart from
+    # last_update_* so the Last Update sensor never shows a synthetic arrival. Transient.
+    resync_ref_a: datetime | None = None
+    resync_ref_b: datetime | None = None
 
     update_count_a: int = 0
     update_count_b: int = 0

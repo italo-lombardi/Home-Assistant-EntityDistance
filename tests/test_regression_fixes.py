@@ -1498,7 +1498,9 @@ class TestResyncHoldFlushesProximity:
         ):
             coord._calc_pair(ps, "zone.home", "person.alice", _NOW, set())
         assert ps.last_update_a is None  # zone side untouched
-        assert ps.last_update_b == _NOW  # person side reset
+        assert ps.resync_ref_a is None
+        assert ps.resync_ref_b == _NOW  # person side re-armed via hidden clock
+        assert ps.last_update_b == _NOW - timedelta(seconds=10)  # Last Update NOT stamped
 
     def test_hold_expiry_zone_b_side_last_update_not_stamped(self):
         """Zone entity on B side must NOT get last_update stamped on hold expiry."""
@@ -1510,8 +1512,37 @@ class TestResyncHoldFlushesProximity:
             return_value=50.0,
         ):
             coord._calc_pair(ps, "person.alice", "zone.home", _NOW, set())
-        assert ps.last_update_a == _NOW  # person side reset
+        assert ps.resync_ref_a == _NOW  # person side re-armed via hidden clock
+        assert ps.last_update_a == _NOW - timedelta(seconds=10)  # Last Update NOT stamped
         assert ps.last_update_b is None  # zone side untouched
+        assert ps.resync_ref_b is None
+
+    def test_hold_expiry_does_not_stamp_last_update_and_does_not_rearm(self):
+        """ED-B14: silent phones keep their real Last Update; hold re-arms via its own clock."""
+        from custom_components.entity_distance.models import pair_key
+
+        coord = _make_coordinator()
+        a = _make_state("person.alice", 51.5, -0.1, 10)
+        b = _make_state("person.bob", 51.52, -0.1, 10)
+        coord.hass.states.get = lambda eid: {"person.alice": a, "person.bob": b}[eid]
+        coord._resync_silence_s = 600.0
+        coord._resync_hold_s = 60.0
+        k = pair_key("person.alice", "person.bob")
+        from custom_components.entity_distance.models import PairState
+
+        ps = PairState(entity_a_id=k[0], entity_b_id=k[1])
+        coord._pair_states = {k: ps}
+        coord._resync_holding = {k: False}
+        coord._resync_hold_until = {k: None}
+        t0 = _NOW
+        ps.last_update_a = ps.last_update_b = t0
+        holds = []
+        for m in (0, 5, 11, 12, 13, 22, 23):
+            coord._calc_pair(ps, k[0], k[1], t0 + timedelta(minutes=m), set())
+            holds.append(coord._resync_holding[k])
+        assert ps.last_update_a == t0 and ps.last_update_b == t0
+        # hold arms at +11, expires +12, re-arms only ~10 min later (+22), expires +23
+        assert holds == [False, False, True, False, False, True, False]
 
     def test_hold_expiry_cross_midnight_post_hold_zero_skips_bucket(self):
         """Hold expires exactly at midnight — post_hold==0, bucket credit must be skipped."""

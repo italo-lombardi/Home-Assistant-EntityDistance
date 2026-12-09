@@ -701,8 +701,13 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # otherwise every mid-drive zone-name oscillation restarts the N=2 hysteresis
             # from zero and approaching never latches. Preserve the candidate + the
             # last-fix baseline while inside the display grace window (distance_m present);
-            # only reset when there is no prior data to carry (genuine cold/invalid state).
-            if ps.distance_m is None:
+            # only reset when there is no prior data to carry (genuine cold/invalid state)
+            # or the grace window has expired (K13: a baseline hours old would turn the
+            # first fix after a long outage into a bogus tiny closing speed / 1440 min ETA).
+            # stale_since is None on the first invalid tick, which is still in grace.
+            if ps.distance_m is None or (
+                ps.stale_since is not None and not self.is_within_grace(ps, now)
+            ):
                 ps.direction_candidate = None
                 ps.direction_candidate_count = 0
                 ps.last_fix_distance_m = None

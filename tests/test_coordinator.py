@@ -3965,6 +3965,37 @@ class TestDirectionFixBaselineAndConfidentMove:
         assert result.last_fix_distance_m is None
         assert result.last_fix_time is None
 
+    def test_invalidate_after_grace_expired_resets_baseline(self):
+        """K13: once the display grace window has expired, _invalidate drops the direction
+        baseline + streak (distance_m is kept for display) so the first fix after a long
+        outage is not measured against a baseline hours old."""
+        from homeassistant.const import STATE_UNAVAILABLE
+        from homeassistant.core import State
+
+        coordinator = self._coord()
+        k = pair_key("person.alice", "person.bob")
+        ps = coordinator._pair_states[k]
+        now = datetime.now().astimezone()
+        ps.distance_m = 460.0
+        ps.last_fix_distance_m = 460.0
+        ps.last_fix_time = now - timedelta(hours=3)
+        ps.direction_candidate = "approaching"
+        ps.direction_candidate_count = 1
+        ps.stale_since = now - timedelta(seconds=2 * coordinator._grace_window_s)
+
+        state_a = State("person.alice", STATE_UNAVAILABLE)
+        state_b = State("person.bob", "not_home")
+        coordinator.hass.states.get.side_effect = lambda eid: (
+            state_a if eid == "person.alice" else state_b
+        )
+        result = coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
+
+        assert result.distance_m == 460.0  # still there for the (expired) display
+        assert result.direction_candidate is None
+        assert result.direction_candidate_count == 0
+        assert result.last_fix_distance_m is None
+        assert result.last_fix_time is None
+
     def test_zero_interval_fix_holds_direction(self):
         """F5: a real-fix interval below DIRECTION_MIN_INTERVAL_S (here delta_s==0) computes
         no direction/speed and HOLDS the last committed direction instead of nulling it —

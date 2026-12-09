@@ -347,3 +347,52 @@ test("pair: getStubConfig yields a config setConfig accepts, even with no pairs"
   const stub = Card.getStubConfig({ states: {} });
   assert.doesNotThrow(() => new Card().setConfig(stub));
 });
+
+test("pair: duration sensors honour the sensor's display unit (s/ms/h/d)", () => {
+  const out = renderPairWith({
+    "sensor.alice_bob_distance": withUnit("10", "m"),
+    "sensor.alice_bob_direction": { state: "approaching", attributes: {} },
+    "sensor.alice_bob_approach_speed": withUnit("5", "km/h"),
+    "sensor.alice_bob_estimated_arrival_time": withUnit("0.5", "h"), // 30 min
+    "sensor.alice_bob_proximity_duration": withUnit("7200", "s"), // 2 h
+    "sensor.alice_bob_today_proximity_time": withUnit("1", "d"), // 1 d
+    "sensor.alice_bob_today_unaccounted_time": withUnit("120000", "ms"), // 2 min
+    "sensor.alice_bob_today_very_near_time": withUnit("5400", "s"), // 1h 30m
+  }, { show_proximity_duration: true, show_unaccounted_time: true, show_today_zone_times: true });
+  assert.match(out, /#9333ea">30 min</);
+  assert.match(out, /#6366f1">2h</);
+  assert.match(out, /#16a34a">1d</);
+  assert.match(out, /#d97706">2 min</);
+  assert.match(out, /zone-chip-value[^>]*>1h 30m</);
+});
+
+test("pair: duration sensor without/with unknown unit stays raw minutes", () => {
+  const out = renderPairWith({
+    "sensor.alice_bob_distance": withUnit("10", "m"),
+    "sensor.alice_bob_direction": { state: "approaching", attributes: {} },
+    "sensor.alice_bob_approach_speed": withUnit("5", "km/h"),
+    "sensor.alice_bob_estimated_arrival_time": { state: "30", attributes: {} },
+    "sensor.alice_bob_proximity_duration": withUnit("120", "fortnights"),
+  }, { show_proximity_duration: true });
+  assert.match(out, /#9333ea">30 min</);
+  assert.match(out, /#6366f1">2h</);
+});
+
+test("pair: distance/speed tables cover every unit HA offers", () => {
+  const dist = (state, unit) =>
+    renderPairWith({ "sensor.alice_bob_distance": withUnit(state, unit) }).match(/distance-value[^>]*>([^<]*)</)[1];
+  assert.equal(dist("1500", "mm"), "2 m");
+  assert.equal(dist("1", "nmi"), "1.9 km");
+  const speed = (state, unit) =>
+    renderPairWith({
+      "sensor.alice_bob_direction": { state: "approaching", attributes: {} },
+      "sensor.alice_bob_approach_speed": withUnit(state, unit),
+    }).match(/([\d.]+) km\/h/)[1];
+  assert.equal(speed("10", "ft/s"), "11.0");
+  assert.equal(speed("10", "in/s"), "0.9");
+  assert.equal(speed("10000", "mm/s"), "36.0");
+  assert.equal(speed("1000000", "in/h"), "25.4");
+  assert.equal(speed("10000000", "mm/h"), "10.0");
+  assert.equal(speed("240000000", "mm/d"), "10.0");
+  assert.equal(speed("9448818", "in/d"), "10.0");
+});

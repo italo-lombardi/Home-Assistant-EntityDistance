@@ -330,3 +330,39 @@ test("avatar: getStubConfig yields a config setConfig accepts, even with no pair
   const Card = classes["entity-distance-avatar-card"];
   assert.doesNotThrow(() => new Card().setConfig(Card.getStubConfig({ states: {} })));
 });
+
+test("avatar: duration sensors honour the sensor's display unit (s/ms/h/d)", () => {
+  const states = baseStates("approaching");
+  const u = (state, unit) => ({ state, attributes: { unit_of_measurement: unit } });
+  states["sensor.alice_bob_estimated_arrival_time"] = u("0.5", "h"); // 30 min
+  states["sensor.alice_bob_proximity_duration"] = u("7200", "s"); // 2 h
+  states["sensor.alice_bob_today_proximity_time"] = u("1", "d"); // 1 d
+  states["sensor.alice_bob_today_unaccounted_time"] = u("120000", "ms"); // 2 min
+  const out = renderAvatar({ show_proximity_duration: true, show_unaccounted_time: true }, states);
+  assert.match(out, /#9333ea">30 min</);
+  assert.match(out, /#6366f1">2h</);
+  assert.match(out, /#16a34a">1d</);
+  assert.match(out, /#d97706">2 min</);
+});
+
+test("avatar: distance/speed tables cover every unit HA offers", () => {
+  const dist = (state, unit) => {
+    const s = baseStates("approaching");
+    s["sensor.alice_bob_distance"] = { state, attributes: { unit_of_measurement: unit } };
+    return renderAvatar({}, s);
+  };
+  assert.match(dist("1500", "mm"), /2 m\s*</);
+  assert.match(dist("1", "nmi"), /1\.9 km\s*</);
+  const speed = (state, unit) => {
+    const s = baseStates("approaching");
+    s["sensor.alice_bob_approach_speed"] = { state, attributes: { unit_of_measurement: unit } };
+    return renderAvatar({}, s).match(/([\d.]+) km\/h/)[1];
+  };
+  assert.equal(speed("10", "ft/s"), "11.0");
+  assert.equal(speed("10", "in/s"), "0.9");
+  assert.equal(speed("10000", "mm/s"), "36.0");
+  assert.equal(speed("1000000", "in/h"), "25.4");
+  assert.equal(speed("10000000", "mm/h"), "10.0");
+  assert.equal(speed("240000000", "mm/d"), "10.0");
+  assert.equal(speed("9448818", "in/d"), "10.0");
+});

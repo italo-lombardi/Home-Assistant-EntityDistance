@@ -169,7 +169,7 @@ Each configured group creates one HA device (the group) with per-pair sub-device
 | State (Name A) | Current state of entity A (e.g. home, away, zone name) | — |
 | State (Name B) | Current state of entity B (e.g. home, away, zone name) | — |
 | Today Unaccounted Time | Today's elapsed minutes minus sum of bucket times — captures HA-down windows, invalid GPS, and pre-setup time on install day | `duration` |
-| Settings | Diagnostic snapshot: proximity threshold, zone boundaries, debounce. State: `proximity ≤ Xm (zone) · zones vn/n/m/f · debounce Xs`. Full config in attributes | — |
+| Settings | Diagnostic snapshot: proximity threshold, zone boundaries, debounce. State: `proximity ≤ Xm (zone) · zones vn/n/m/f · debounce Xs`. Full config in attributes; the per-pair sensor also carries `entity_a` / `entity_b`, which the Lovelace cards use to discover pairs (it stays available when the distance sensor goes unavailable) | — |
 
 > GPS Accuracy, GPS Speed, GPS Heading, GPS Vertical Accuracy, Last Update, and Update Count are diagnostic sensors — collapsed by default in the HA UI.
 
@@ -409,6 +409,8 @@ reliability gating, and daily summaries.
 ## Lovelace Cards
 
 The integration ships three custom Lovelace cards, automatically registered as resources when the integration loads.
+
+> **Entity IDs and Home Assistant language:** the cards find sibling entities by their English entity_id suffix (`sensor.<pair>_distance`, `_proximity_zone`, `_approach_speed`, …). New entities are always registered with English entity IDs, whatever the Home Assistant language. Entities registered by an older version on an instance whose language builds entity IDs from translated names (for example German or Spanish) keep their translated IDs; rename those entity IDs to the English suffixes (or remove and re-add the integration) for the cards to find them.
 
 ### Entity Distance — Pair Card (`entity-distance-pair-card`)
 

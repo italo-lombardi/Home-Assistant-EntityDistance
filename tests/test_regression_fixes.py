@@ -131,6 +131,29 @@ class TestAsyncMigrateEntry:
         assert CONF_ENTITIES in call_kwargs["data"]
         assert set(call_kwargs["data"][CONF_ENTITIES]) == {"person.alice", "person.bob"}
         assert call_kwargs["version"] == 2
+        # K32: unique_id is rewritten to the format the config flow uses for duplicate detection.
+        assert call_kwargs["unique_id"] == "entity_distance_person.alice__person.bob"
+
+    @pytest.mark.asyncio
+    async def test_v1_unique_id_untouched_when_another_entry_owns_it(self):
+        from custom_components.entity_distance import async_migrate_entry
+
+        hass = MagicMock()
+        other = MagicMock()
+        other.unique_id = "entity_distance_person.alice__person.bob"
+        hass.config_entries.async_entries.return_value = [other]
+        entry = MagicMock()
+        entry.version = 1
+        entry.entry_id = "abc123"
+        entry.data = {"entity_a": "person.bob", "entity_b": "person.alice"}
+
+        with patch(
+            "custom_components.entity_distance.er.async_migrate_entries",
+            new=AsyncMock(),
+        ):
+            assert await async_migrate_entry(hass, entry) is True
+
+        assert "unique_id" not in hass.config_entries.async_update_entry.call_args[1]
 
     @pytest.mark.asyncio
     async def test_v1_with_entities_already_present_migrates_without_overwrite(self):
@@ -166,8 +189,8 @@ class TestAsyncMigrateEntry:
 
         result = await async_migrate_entry(hass, entry)
         assert result is False
-        hass.config_entries.async_update_entry.assert_called_once()
-        assert hass.config_entries.async_update_entry.call_args[1]["version"] == 2
+        # K31: a failed migration must leave the entry at v1 so the next start retries.
+        hass.config_entries.async_update_entry.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_unique_id_migration_renames_old_format(self):
@@ -777,7 +800,7 @@ class TestLastSeenTogetherSemantics:
 class TestMigrationNewGuards:
     @pytest.mark.asyncio
     async def test_v1_with_single_entity_returns_false(self):
-        """CONF_ENTITIES list with <2 items must return False and still bump version."""
+        """CONF_ENTITIES list with <2 items must return False and leave the entry at v1 (K31)."""
         from custom_components.entity_distance import async_migrate_entry
 
         hass = MagicMock()
@@ -789,8 +812,7 @@ class TestMigrationNewGuards:
 
         result = await async_migrate_entry(hass, entry)
         assert result is False
-        hass.config_entries.async_update_entry.assert_called_once()
-        assert hass.config_entries.async_update_entry.call_args[1]["version"] == 2
+        hass.config_entries.async_update_entry.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_unknown_version_returns_false(self):

@@ -565,7 +565,7 @@ resources:
 
 Zones (`zone.*`) are supported as either entity in a pair:
 
-- Zones use `latitude`/`longitude` attributes — GPS accuracy and speed filters are not applied to zones
+- Zones use `latitude`/`longitude` attributes and are fixed points — the GPS accuracy filter does not apply to the zone itself, but the speed filter still checks the other entity's jumps against the zone centre (a person's GPS teleport is rejected)
 - Person-to-zone: direction and ETA work normally
 - Zone-to-zone: distance is static, so only the Distance, Proximity Zone, Proximity Zone Number, Altitude, Elevation Difference and Settings sensors (plus the In Proximity, Reliable, Same Altitude and zone bucket binary sensors) are created — no Direction, Approach Speed, ETA, Same Zone or Approaching
 

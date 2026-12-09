@@ -477,17 +477,70 @@ class TestSpeedFilterSparseFixBaseline:
         assert later.data_valid is True
         assert ps.speed_base_distance_m == 1_000_000.0
 
-    def test_zone_side_clears_baseline(self):
-        coord, ps, t0 = self._seeded()
-        zone_state = make_zone_state("zone.home", 51.5, -0.1, radius=100.0)
-        coord.hass.states.get.side_effect = lambda eid: (
-            make_state("person.alice", 51.5, -0.1, accuracy=5.0)
-            if eid == "person.alice"
-            else zone_state
+
+class TestSpeedFilterRealZone:
+    """ED-B13: a real zone.* side is a fixed point, so the person's teleport is still filtered."""
+
+    def _setup(self, max_speed_kmh=1000.0):
+        zone = make_zone_state("zone.home", 51.5, -0.1, radius=100.0)
+        alice = make_state("person.alice", 51.5, -0.1, accuracy=5.0)
+        hass = _make_hass(zone_states=[zone], extra={alice.entity_id: alice})
+        coord = _make_coord_coordinator(
+            entities=["person.alice", "zone.home"], max_speed_kmh=max_speed_kmh, hass=hass
         )
-        coord.hass.states.async_all.return_value = [zone_state]
-        with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=50.0):
-            coord._calc_pair(ps, "person.alice", "person.bob", t0 + timedelta(seconds=60), set())
+        ps = coord._pair_states[pair_key("person.alice", "zone.home")]
+        return coord, ps
+
+    def _calc(self, coord, ps, now, dist, pending=frozenset({"person.alice"})):
+        with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=dist):
+            return coord._calc_pair(ps, ps.entity_a_id, ps.entity_b_id, now, set(pending))
+
+    def test_person_teleport_vs_zone_rejected(self):
+        coord, ps = self._setup()
+        t0 = datetime.now().astimezone()
+        assert self._calc(coord, ps, t0, 12_000.0).data_valid
+        assert self._calc(coord, ps, t0 + timedelta(minutes=1), 12_000.0).data_valid
+        bad = self._calc(coord, ps, t0 + timedelta(minutes=2), 300_000.0)
+        assert bad.data_valid is False
+        assert bad.last_error == "speed_filter"
+        assert bad.distance_m == 12_000.0  # last good value held
+        ok = self._calc(coord, ps, t0 + timedelta(minutes=3), 12_000.0)
+        assert ok.data_valid is True
+
+    def test_real_zone_keeps_baseline(self):
+        coord, ps = self._setup()
+        t0 = datetime.now().astimezone()
+        self._calc(coord, ps, t0, 1000.0)
+        assert ps.speed_base_distance_m == 1000.0
+        assert ps.speed_base_time == t0
+
+    def test_real_zone_still_pair_baseline_refreshed_by_person_arrival(self):
+        # The zone side never updates; only the person's last arrival freshens the baseline.
+        coord, ps = self._setup()
+        t0 = datetime.now().astimezone()
+        self._calc(coord, ps, t0, 1000.0)
+        ps.last_update_a = t0 + timedelta(minutes=5)
+        self._calc(coord, ps, t0 + timedelta(minutes=6), 1000.0)
+        assert ps.speed_base_time == t0 + timedelta(minutes=5)
+
+    def test_real_zone_baseline_not_refreshed_without_person_arrival(self):
+        coord, ps = self._setup()
+        t0 = datetime.now().astimezone()
+        self._calc(coord, ps, t0, 1000.0)
+        self._calc(coord, ps, t0 + timedelta(minutes=6), 1000.0)
+        assert ps.speed_base_time == t0
+
+    def test_scanner_fallback_side_clears_baseline(self):
+        coord, ps = self._setup()
+        t0 = datetime.now().astimezone()
+        self._calc(coord, ps, t0, 1000.0)
+        coord.hass.states.get.side_effect = lambda eid: (
+            State("person.alice", "home", {})
+            if eid == "person.alice"
+            else make_zone_state("zone.home", 51.5, -0.1, radius=100.0)
+        )
+        coord.hass.states.async_all.return_value = [make_zone_state("zone.home", 51.5, -0.1)]
+        self._calc(coord, ps, t0 + timedelta(seconds=60), 50.0)
         assert ps.speed_base_distance_m is None
         assert ps.speed_base_time is None
 
@@ -988,7 +1041,7 @@ class TestZoneZonePair:
         assert result.direction == "stationary"
 
     def test_zone_zone_speed_filter_skipped(self):
-        # Speed filter (line 561) is skipped for zone pairs (is_zone_a=True) — data_valid
+        # No speed-filter baseline exists on the first tick of a zone pair — data_valid
         # is not affected by large distance deltas. The patched distance also triggers the
         # direction teleport guard (~36000 km/h > DEFAULT_MAX_SPEED_KMH=1000), so direction
         # stays None and prev_distance_m is nulled. In production zone-zone pairs always
@@ -1001,7 +1054,7 @@ class TestZoneZonePair:
         ps.direction = "approaching"  # must be cleared by teleport rejection
         with patch(
             "custom_components.entity_distance.coordinator.ha_distance",
-            return_value=50000.0,  # ~36000 km/h — speed filter skipped, direction teleport guard fires
+            return_value=50000.0,  # ~36000 km/h — no filter baseline, direction teleport guard fires
         ):
             result = coord._calc_pair(ps, zone_a.entity_id, zone_b.entity_id, now, set())
         assert result.data_valid is True

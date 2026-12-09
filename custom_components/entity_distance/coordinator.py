@@ -825,9 +825,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # (phone silent for minutes, then a 10 km jump) was divided by the seconds since
         # the last tick: implied ~1200 km/h for a real 60 km/h move → false `speed_filter`
         # rejection (and a teleport landing <5 s after a tick skipped the filter entirely).
+        # ED-B13: a real zone.* side is a fixed point, so a person's teleport vs the zone
+        # centre is a genuine measurement and is filtered. Only a scanner zone-fallback side
+        # (no GPS, coordinates swap between GPS and zone centre) skips the filter.
         if (
-            not is_zone_a
-            and not is_zone_b
+            not zone_fallback_a
+            and not zone_fallback_b
             and ps.speed_base_distance_m is not None
             and ps.speed_base_time is not None
             and self._max_speed_kmh > 0
@@ -1009,9 +1012,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         ps.last_bucket = calc_bucket(dist_m, self._bucket_thresholds)
         ps.prev_distance_m = dist_m
         ps.prev_calc_time = now
-        # K12: speed-filter baseline moves only on movement beyond the noise budget; a zone
-        # side makes the distance a centroid/static value, so drop the baseline instead.
-        if is_zone_a or is_zone_b:
+        # K12: speed-filter baseline moves only on movement beyond the noise budget; a scanner
+        # zone-fallback side makes the distance a centroid value, so drop the baseline.
+        if zone_fallback_a or zone_fallback_b:
             ps.speed_base_distance_m = None
             ps.speed_base_time = None
         elif (
@@ -1020,13 +1023,19 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         ):
             ps.speed_base_distance_m = dist_m
             ps.speed_base_time = now
-        elif ps.last_update_a is not None and ps.last_update_b is not None:
+        elif (
+            _arrivals := [
+                lu
+                for lu, st in ((ps.last_update_a, state_a), (ps.last_update_b, state_b))
+                if not _is_zone(st)
+            ]
+        ) and None not in _arrivals:
             # Still within noise: the distance is confirmed unchanged as of the OLDER of
-            # the two devices' last arrivals. A silent device keeps that stamp old (sparse
-            # fix case stays measurable over the full gap); two devices that keep reporting
-            # a still pair keep the baseline fresh, so a later bogus jump is judged against
-            # minutes, not hours of stillness.
-            ps.speed_base_time = max(ps.speed_base_time, min(ps.last_update_a, ps.last_update_b))
+            # the devices' last arrivals (a real zone side never arrives, so it is left out).
+            # A silent device keeps that stamp old (sparse fix case stays measurable over the
+            # full gap); devices that keep reporting a still pair keep the baseline fresh, so
+            # a later bogus jump is judged against minutes, not hours of stillness.
+            ps.speed_base_time = max(ps.speed_base_time, min(_arrivals))
         # F1: advance the direction/speed baseline ONLY on a real fix (or hold expiry),
         # never on a fix-less timer tick — so the next fix's delta spans the true
         # inter-fix interval, not the seconds since the last timer tick.

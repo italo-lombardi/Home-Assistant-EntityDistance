@@ -10,6 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      checks: read
     steps:
       - uses: actions/checkout@v7
 
@@ -17,10 +18,37 @@ jobs:
         id: version
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
+      # The tag must match manifest.json (a -beta.N suffix is ignored), or HACS/HA show a
+      # different version than the release page.
+      - name: Check tag matches manifest version
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          MANIFEST=$(jq -r .version custom_components/entity_distance/manifest.json)
+          if [ "$MANIFEST" != "${VERSION%%-*}" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match manifest.json version $MANIFEST"
+            exit 1
+          fi
+
+      # Refuse to release a commit whose CI is not green (every check run except this one).
+      - name: Require green CI on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BAD=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" \
+            --jq '[.check_runs[] | select(.name != "release") | select(.conclusion | IN("success","skipped","neutral") | not)] | length')
+          TOTAL=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" \
+            --jq '[.check_runs[] | select(.name != "release")] | length')
+          if [ "$TOTAL" -eq 0 ] || [ "$BAD" -ne 0 ]; then
+            echo "::error::CI is not green on $GITHUB_SHA ($BAD failing/pending of $TOTAL check runs)"
+            exit 1
+          fi
+
       - name: Determine prerelease
         id: pre
+        env:
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if [[ "${{ github.ref_name }}" == *-* ]]; then
+          if [[ "$REF_NAME" == *-* ]]; then
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
           else
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
@@ -51,6 +79,10 @@ jobs:
           # Strip pre-release suffix (e.g. 0.4.0-beta.1 → 0.4.0) for changelog lookup
           BASE_VERSION="${VERSION%%-*}"
           CHANGES=$(awk "/^## \[$BASE_VERSION\]/{found=1; next} found && /^## \[/{exit} found{print}" CHANGELOG.md)
+          if [ -z "${CHANGES//[[:space:]]/}" ]; then
+            echo "::error::No CHANGELOG.md entry found for [$BASE_VERSION]"
+            exit 1
+          fi
           REPO_URL="${{ github.server_url }}/${{ github.repository }}"
           {
             echo "> ⭐ **Find this useful? [Star the repo]($REPO_URL)** — it helps others discover it and keeps development going."

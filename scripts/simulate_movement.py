@@ -69,7 +69,7 @@ def _step(msg: str, secs: float = 65.0) -> None:
 def walk() -> None:
     """Two people converge on foot: ~1.4 m/s, distance shrinks → approaching → together."""
     print("Scenario: WALK toward each other")
-    # Start ~600 m apart along a line.
+    # Start ~530 m apart along a line.
     for i in range(7):
         frac = i / 6  # 0 → 1
         _gps(A, BASE_LAT, BASE_LON - 0.004 * (1 - frac))
@@ -78,7 +78,7 @@ def walk() -> None:
 
 
 def drive() -> None:
-    """One drives toward the other on a highway: ~25 m/s, fast approach, then stop."""
+    """One drives toward the other at ~8.5 m/s (~30 km/h), steady approach, then stop."""
     print("Scenario: DRIVE toward, then park")
     for i in range(5):
         frac = i / 4
@@ -95,7 +95,7 @@ def flight() -> None:
     _gps(A, BASE_LAT, BASE_LON)
     _gps(B, BASE_LAT, BASE_LON + 0.001)
     _step("boarding — together", 65)
-    # ~1600 km jump in one tick.
+    # ~1450 km jump in one tick.
     _gps(A, 40.4168, -3.7038)  # Madrid
     _step("in-flight fix (teleport) — expect speed_filter + grace hold", 65)
     _gps(A, 40.4168, -3.7038)

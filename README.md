@@ -568,6 +568,8 @@ Contributions welcome!
 
 ### Development Setup
 
+Requires Python 3.14+ (the test dependency, `pytest-homeassistant-custom-component`, requires it).
+
 ```bash
 git clone https://github.com/italo-lombardi/Home-Assistant-EntityDistance.git
 python -m venv venv
@@ -580,6 +582,8 @@ pip install -r requirements_test.txt
 ```bash
 python -m pytest tests/ -v
 ```
+
+The suite enforces 100% line+branch coverage, so running a single test file reports a coverage failure; add `--no-cov` for partial runs.
 
 ### Guidelines
 

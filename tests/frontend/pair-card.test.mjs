@@ -10,6 +10,9 @@ const { classes, helpers } = await captureCard("entity-distance-pair-card.js", [
   "_slug",
   "_getPairs",
   "_pairEntities",
+  "_pairLabel",
+  "_val",
+  "_num",
   "_zoneColor",
   "_dirIcon",
   "_dirColor",
@@ -21,6 +24,9 @@ const {
   _slug,
   _getPairs,
   _pairEntities,
+  _pairLabel,
+  _val,
+  _num,
   _zoneColor,
   _dirIcon,
   _dirColor,
@@ -101,6 +107,36 @@ test("_pairEntities: reads entity ids from the Settings sensor", () => {
   const missing = _pairEntities({ states }, "missing");
   assert.equal(missing.entityA, undefined);
   assert.equal(missing.entityB, undefined);
+});
+
+test("_pairLabel: strips the integration prefix/suffix from the friendly name", () => {
+  const dist = (friendly_name) => ({
+    states: { "sensor.a_b_distance": { state: "5", attributes: { friendly_name } } },
+  });
+  assert.equal(_pairLabel(dist("Alice & Bob Distance"), "a_b"), "Alice & Bob");
+  assert.equal(_pairLabel(dist("Entity Distance — Alice — Bob — Distance"), "a_b"), "Alice & Bob");
+  // No distance sensor (or no friendly name): title-cased slug.
+  assert.equal(_pairLabel({ states: {} }, "alice_bob"), "Alice Bob");
+});
+
+test("_val/_num: unknown, unavailable and missing sensors read as null; junk is not a number", () => {
+  const sensor = (state) => ({ state, attributes: {} });
+  const hass = {
+    states: {
+      "sensor.p_distance": sensor("12.5"),
+      "sensor.p_direction": sensor("approaching"),
+      "sensor.p_eta": sensor("unknown"),
+      "sensor.p_speed": sensor("unavailable"),
+    },
+  };
+  assert.equal(_val(hass, "p", "direction"), "approaching");
+  assert.equal(_val(hass, "p", "eta"), null);
+  assert.equal(_val(hass, "p", "speed"), null);
+  assert.equal(_val(hass, "p", "missing"), null);
+  assert.equal(_val(hass, "p", "missing", "x"), "x");
+  assert.equal(_num(hass, "p", "distance"), 12.5);
+  assert.equal(_num(hass, "p", "direction"), null); // non-numeric state
+  assert.equal(_num(hass, "p", "eta"), null);
 });
 
 test("_zoneColor: all buckets + null fallback", () => {

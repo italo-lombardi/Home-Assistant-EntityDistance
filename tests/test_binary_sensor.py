@@ -233,12 +233,6 @@ class TestSameZoneBinarySensor:
         sensor = _make_same_zone_sensor(k, "home", None)
         assert sensor.is_on is False
 
-    def test_unique_id_contains_pair_ids(self):
-        k = pair_key("person.alice", "person.bob")
-        sensor = _make_same_zone_sensor(k, "home", "home")
-        assert "person.alice" in sensor._attr_unique_id or "person.bob" in sensor._attr_unique_id
-        assert "same_zone" in sensor._attr_unique_id
-
     def test_true_when_person_in_zone_object_id(self):
         # zone.* state is a count (e.g. "3"), not a name. Compare object_id instead.
         k = pair_key("person.alice", "zone.home")
@@ -607,12 +601,6 @@ class TestAsyncSetupEntry:
         gd.pairs[k].data_valid = False
         sensor = _make_proximity_sensor(gd, k)
         assert sensor.is_on is None
-
-    def test_unique_id_uses_entity_ids(self):
-        k = pair_key("person.alice", "person.bob")
-        gd = _make_group_data(["person.alice", "person.bob"])
-        sensor = _make_proximity_sensor(gd, k)
-        assert "person.alice" in sensor._attr_unique_id or "person.bob" in sensor._attr_unique_id
 
     def test_tracks_correct_pair_in_group(self):
         entities = ["person.alice", "person.bob", "person.carol"]

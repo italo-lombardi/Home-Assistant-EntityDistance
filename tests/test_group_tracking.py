@@ -328,8 +328,8 @@ class TestCalcPairInvalidations:
         )
         ps = _fresh_pair()
         # Simulate a previous distance and time so speed check fires
-        ps.prev_distance_m = 0.0
-        ps.prev_calc_time = datetime(2024, 6, 1, 11, 59, 0, tzinfo=UTC)  # 60s earlier
+        ps.speed_base_distance_m = 0.0
+        ps.speed_base_time = datetime(2024, 6, 1, 11, 59, 0, tzinfo=UTC)  # 60s earlier
 
         # Distance jumped 100_000m in 60s → implied speed = 100000/60*3.6 = 6000 km/h > 150
         with patch(

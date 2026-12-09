@@ -291,8 +291,8 @@ class TestSpeedFilterNoiseBudget:
         ps = coord._pair_states[k]
 
         now = datetime.now().astimezone()
-        ps.prev_distance_m = prev_dist
-        ps.prev_calc_time = now - timedelta(seconds=delta_s)
+        ps.speed_base_distance_m = prev_dist
+        ps.speed_base_time = now - timedelta(seconds=delta_s)
         ps.accuracy_a = prev_acc_a
         ps.accuracy_b = prev_acc_b
 
@@ -382,6 +382,87 @@ class TestSpeedFilterNoiseBudget:
             max_speed_kmh=0.0,
         )
         assert result.data_valid is True
+
+
+class TestSpeedFilterSparseFixBaseline:
+    """K12: the filter baseline is the last real movement, not the last tick/update.
+
+    A phone that is silent for minutes and then reports a far-away fix must be measured
+    against the time since the pair last MOVED, not the seconds since a fix-less timer
+    tick (which gave ~1200 km/h for a real 60 km/h drive and rejected the fix).
+    """
+
+    def _calc(self, coord, ps, now, dist, pending, acc=5.0):
+        state_a = make_state("person.alice", 51.5, -0.1, accuracy=acc)
+        state_b = make_state("person.bob", 51.5, -0.1, accuracy=acc)
+        coord.hass.states.get.side_effect = lambda eid: (
+            state_a if eid == "person.alice" else state_b
+        )
+        coord.hass.states.async_all.return_value = []
+        with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=dist):
+            return coord._calc_pair(ps, "person.alice", "person.bob", now, pending)
+
+    def _seeded(self, max_speed_kmh=1000.0):
+        coord = _make_coord_coordinator(max_speed_kmh=max_speed_kmh)
+        ps = coord._pair_states[pair_key("person.alice", "person.bob")]
+        t0 = datetime.now().astimezone()
+        assert self._calc(coord, ps, t0, 1000.0, {"person.alice", "person.bob"}).data_valid
+        return coord, ps, t0
+
+    def test_sparse_fix_after_timer_tick_is_not_rejected(self):
+        coord, ps, t0 = self._seeded()
+        # fix-less timer tick 30 s before the next real fix (the old code re-stamped here)
+        assert self._calc(coord, ps, t0 + timedelta(seconds=570), 1000.0, set()).data_valid
+        # 10 km further after 10 min = 60 km/h; old baseline gave ~1200 km/h and rejected
+        result = self._calc(coord, ps, t0 + timedelta(seconds=600), 11_000.0, {"person.bob"})
+        assert result.data_valid is True
+        assert result.distance_m == 11_000.0
+
+    def test_other_device_updates_do_not_reset_baseline(self):
+        coord, ps, t0 = self._seeded()
+        # the OTHER device keeps reporting with sub-noise jitter (<= noise budget 20 m)
+        for offset, d in ((120, 1004.0), (300, 998.0), (590, 1003.0)):
+            assert self._calc(
+                coord, ps, t0 + timedelta(seconds=offset), d, {"person.alice"}
+            ).data_valid
+        result = self._calc(coord, ps, t0 + timedelta(seconds=600), 11_000.0, {"person.bob"})
+        assert result.data_valid is True
+
+    def test_real_teleport_after_ticks_is_still_rejected(self):
+        coord, ps, t0 = self._seeded()
+        assert self._calc(coord, ps, t0 + timedelta(seconds=570), 1000.0, set()).data_valid
+        # 1000 km in 10 min = 6000 km/h
+        result = self._calc(coord, ps, t0 + timedelta(seconds=600), 1_000_000.0, {"person.bob"})
+        assert result.data_valid is False
+        assert result.last_error == "speed_filter"
+
+    def test_rejected_state_stays_rejected_until_plausible(self):
+        coord, ps, t0 = self._seeded()
+        assert not self._calc(
+            coord, ps, t0 + timedelta(seconds=600), 1_000_000.0, {"person.bob"}
+        ).data_valid
+        # same bad state on the next fix-less tick: still implausible (5450 km/h)
+        again = self._calc(coord, ps, t0 + timedelta(seconds=660), 1_000_000.0, set())
+        assert again.data_valid is False
+        assert again.last_error == "speed_filter"
+        # after 4 h the same jump implies ~250 km/h: accepted, baseline moves
+        later = self._calc(coord, ps, t0 + timedelta(hours=4), 1_000_000.0, set())
+        assert later.data_valid is True
+        assert ps.speed_base_distance_m == 1_000_000.0
+
+    def test_zone_side_clears_baseline(self):
+        coord, ps, t0 = self._seeded()
+        zone_state = make_zone_state("zone.home", 51.5, -0.1, radius=100.0)
+        coord.hass.states.get.side_effect = lambda eid: (
+            make_state("person.alice", 51.5, -0.1, accuracy=5.0)
+            if eid == "person.alice"
+            else zone_state
+        )
+        coord.hass.states.async_all.return_value = [zone_state]
+        with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=50.0):
+            coord._calc_pair(ps, "person.alice", "person.bob", t0 + timedelta(seconds=60), set())
+        assert ps.speed_base_distance_m is None
+        assert ps.speed_base_time is None
 
 
 # ---------------------------------------------------------------------------

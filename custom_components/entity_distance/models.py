@@ -65,6 +65,14 @@ class PairState:
     # spans the true inter-fix interval. Transient — not persisted; reset on restart.
     last_fix_distance_m: float | None = None
     last_fix_time: datetime | None = None
+    # Speed/teleport-filter baseline: distance + time of the last point where the pair
+    # distance moved by MORE than the GPS noise budget. Timer ticks and sub-noise updates
+    # (a stationary device jittering, or the OTHER device of the pair reporting while this
+    # one is silent) never re-stamp it, so a sparse real fix is measured against the true
+    # time since the pair last actually moved, not the seconds since the last tick/update.
+    # Transient — not persisted; reset on restart and whenever a zone side is involved.
+    speed_base_distance_m: float | None = None
+    speed_base_time: datetime | None = None
     # Bucket of the last valid distance. Persisted so a cross-midnight _invalidate()
     # credits the correct zone even after distance_m may have been superseded.
     last_bucket: str | None = None

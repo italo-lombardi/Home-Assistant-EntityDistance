@@ -760,35 +760,35 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             f"{acc_b:.1f}m" if acc_b is not None else "none",
         )
 
+        # Noise budget = uncertainty of the DELTA |dist_now - dist_base|, which combines both
+        # endpoints: the baseline's fixes (ps.accuracy_a/b, last tick's) and the current
+        # fixes (acc_a/b). All four terms are correct error propagation — not a
+        # double-count. Do not drop the ps.accuracy_* endpoints.
+        # ponytail: linear sum is the conservative worst-case bound. Upgrade path if a real
+        # teleport ever slips through: math.hypot(a,b,c,d) — quadrature is the
+        # statistically-correct combination for independent GPS errors (~half the budget →
+        # tighter gate). Not done now: no evidence the gate is too loose, and tighter risks
+        # false-rejecting genuine bounce (correlated urban-canyon errors violate independence).
+        noise_budget_m = (
+            (ps.accuracy_a or 0.0) + (ps.accuracy_b or 0.0) + (acc_a or 0.0) + (acc_b or 0.0)
+        )
+        # K12: the baseline is the last point the pair distance MOVED beyond the noise budget
+        # (speed_base_*), not the previous calc. prev_calc_time is re-stamped by every
+        # fix-less 1-min tick and by every update of the other device, so a sparse real fix
+        # (phone silent for minutes, then a 10 km jump) was divided by the seconds since
+        # the last tick: implied ~1200 km/h for a real 60 km/h move → false `speed_filter`
+        # rejection (and a teleport landing <5 s after a tick skipped the filter entirely).
         if (
             not is_zone_a
             and not is_zone_b
-            and ps.prev_distance_m is not None
-            and ps.prev_calc_time is not None
+            and ps.speed_base_distance_m is not None
+            and ps.speed_base_time is not None
             and self._max_speed_kmh > 0
-            and abs(dist_m - ps.prev_distance_m)
-            > (ps.accuracy_a or 0.0) + (ps.accuracy_b or 0.0) + (acc_a or 0.0) + (acc_b or 0.0)
+            and abs(dist_m - ps.speed_base_distance_m) > noise_budget_m
         ):
-            delta_s = max(0.0, (now - ps.prev_calc_time).total_seconds())
+            delta_s = max(0.0, (now - ps.speed_base_time).total_seconds())
             if delta_s >= 5.0:
-                # Noise budget = uncertainty of the DELTA |dist_now - dist_prev|, which
-                # combines both endpoints: dist_prev's fix (ps.accuracy_a/b, written last
-                # tick at ~L640) and dist_now's fix (acc_a/b, current tick). All four terms
-                # are correct error propagation — not a double-count. Do not drop the
-                # ps.accuracy_* endpoints.
-                # ponytail: linear sum is the conservative worst-case bound. Upgrade path if
-                # a real teleport ever slips through: math.hypot(a,b,c,d) — quadrature is the
-                # statistically-correct combination for independent GPS errors (~half the
-                # budget → tighter gate). Not done now: no evidence the gate is too loose,
-                # and tighter risks false-rejecting genuine bounce (correlated urban-canyon
-                # errors violate independence). Update the guard at ~L567 to match if changed.
-                noise_budget_m = (
-                    (ps.accuracy_a or 0.0)
-                    + (ps.accuracy_b or 0.0)
-                    + (acc_a or 0.0)
-                    + (acc_b or 0.0)
-                )
-                adjusted_delta_m = max(0.0, abs(dist_m - ps.prev_distance_m) - noise_budget_m)
+                adjusted_delta_m = abs(dist_m - ps.speed_base_distance_m) - noise_budget_m
                 implied_speed_kmh = adjusted_delta_m / delta_s * 3.6
                 if implied_speed_kmh > self._max_speed_kmh:
                     _LOGGER.debug(
@@ -797,10 +797,13 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                         entity_a,
                         entity_b,
                         implied_speed_kmh,
-                        abs(dist_m - ps.prev_distance_m) / delta_s * 3.6,
+                        abs(dist_m - ps.speed_base_distance_m) / delta_s * 3.6,
                         noise_budget_m,
                         self._max_speed_kmh,
                     )
+                    # The baseline is deliberately NOT advanced: while the bad state
+                    # persists, each recalculation re-evaluates it against the growing
+                    # elapsed time, so it is accepted only once it is physically plausible.
                     return _invalidate("speed_filter")
 
         direction: str | None = None
@@ -959,6 +962,17 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         ps.last_bucket = calc_bucket(dist_m, self._bucket_thresholds)
         ps.prev_distance_m = dist_m
         ps.prev_calc_time = now
+        # K12: speed-filter baseline moves only on movement beyond the noise budget; a zone
+        # side makes the distance a centroid/static value, so drop the baseline instead.
+        if is_zone_a or is_zone_b:
+            ps.speed_base_distance_m = None
+            ps.speed_base_time = None
+        elif (
+            ps.speed_base_distance_m is None
+            or abs(dist_m - ps.speed_base_distance_m) > noise_budget_m
+        ):
+            ps.speed_base_distance_m = dist_m
+            ps.speed_base_time = now
         # F1: advance the direction/speed baseline ONLY on a real fix (or hold expiry),
         # never on a fix-less timer tick — so the next fix's delta spans the true
         # inter-fix interval, not the seconds since the last timer tick.

@@ -1009,8 +1009,10 @@ class TestCalcPairTimingEdges:
         ps = coordinator._pair_states[k]
 
         now = datetime.now().astimezone()
+        ps.speed_base_distance_m = 0.0
+        ps.speed_base_time = now - timedelta(seconds=2)  # < 5s window
         ps.prev_distance_m = 0.0
-        ps.prev_calc_time = now - timedelta(seconds=2)  # < 5s window
+        ps.prev_calc_time = now - timedelta(seconds=2)
 
         state_a = make_state("person.alice", 51.5, -0.1)
         state_b = make_state("person.bob", 51.6, -0.2)
@@ -3759,6 +3761,8 @@ class TestDirectionHysteresis:
         ps = coordinator._pair_states[k]
 
         now = datetime.now().astimezone()
+        ps.speed_base_distance_m = 100.0
+        ps.speed_base_time = now - timedelta(seconds=10)
         ps.prev_distance_m = 100.0
         ps.accuracy_a = 30.0
         ps.accuracy_b = 30.0

@@ -67,4 +67,5 @@ jobs:
         with:
           node-version: "24"
       - name: Run card JS tests
-        run: node --test "tests/frontend/*.test.mjs"
+        # ls fails when the glob matches nothing, so the step cannot pass with zero tests
+        run: ls tests/frontend/*.test.mjs && node --test "tests/frontend/*.test.mjs"

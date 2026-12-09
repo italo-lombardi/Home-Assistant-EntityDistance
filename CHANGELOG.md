@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- **Card installation failure no longer fails the config entry** — if registering the Lovelace cards raised (for example a broken Lovelace resources store), setup failed *after* the platforms and coordinator were already running, leaving the entry in setup-error with an orphaned coordinator; a manual reload then added a second one. Card installation is optional UI, so a failure is now logged as a warning and the entry loads normally.
+- **Card version strings and README resource URLs were stale** — the three card scripts still reported `0.4.5` and the README's manual Lovelace resource URLs carried `?0.4.6`, so following the README gave a stale cache-busting token on every upgrade. Both now match the manifest version, and a new test fails if a card version ever drifts from `manifest.json`.
+
+### Changed
+
+- **CI: the card JS test step now fails when its glob matches no test files** — it previously passed silently with zero tests.
+
 ## [0.4.9] - 2026-12-08
 
 ### Fixed

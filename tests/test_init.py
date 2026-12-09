@@ -51,6 +51,36 @@ class TestCoordinatorSetupAndUnload:
         assert "test_entry" in hass.data[DOMAIN]
 
     @pytest.mark.asyncio
+    async def test_setup_entry_survives_card_install_failure(self):
+        # K36: a failing optional card install must not fail the entry.
+        from custom_components.entity_distance import async_setup_entry
+
+        hass = MagicMock()
+        hass.data = {}
+        hass.config_entries = MagicMock()
+        hass.config_entries.async_forward_entry_setups = AsyncMock()
+        entry = MagicMock()
+        entry.entry_id = "test_entry"
+        entry.data = {CONF_ENTITIES: ["person.alice", "person.bob"]}
+        entry.options = {}
+        coordinator = self._make_coordinator(["person.alice", "person.bob"])
+
+        with (
+            patch(
+                "custom_components.entity_distance.EntityDistanceCoordinator",
+                return_value=coordinator,
+            ),
+            patch(
+                "custom_components.entity_distance._async_install_card",
+                new=AsyncMock(side_effect=RuntimeError("lovelace storage broken")),
+            ),
+        ):
+            assert await async_setup_entry(hass, entry) is True
+
+        assert hass.data[DOMAIN]["test_entry"] is coordinator
+        coordinator.async_unload.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_unload_entry_removes_coordinator(self):
         from custom_components.entity_distance import async_unload_entry
 

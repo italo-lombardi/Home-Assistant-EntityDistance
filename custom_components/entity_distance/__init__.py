@@ -208,7 +208,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.async_on_unload(entry.add_update_listener(_async_update_options))
 
-    await _async_install_card(hass)
+    # The card is optional UI: a failure here must not fail the entry, which would leave the
+    # already-forwarded platforms and coordinator running with the entry in setup-error.
+    try:
+        await _async_install_card(hass)
+    except Exception:  # noqa: BLE001
+        _LOGGER.warning("entity_distance: card installation failed", exc_info=True)
 
     return True
 

@@ -75,6 +75,7 @@ def _make_coord_coordinator(
     coord._max_speed_kmh = max_speed_kmh
     coord._resync_silence_s = resync_silence_s
     coord._resync_hold_s = resync_hold_s
+    coord._debounce_s = 0.0
     coord._grace_window_s = 900.0
     coord._require_reliable = require_reliable
     coord._min_updates_reliable = min_updates_reliable

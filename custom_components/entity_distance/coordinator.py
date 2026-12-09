@@ -851,7 +851,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             base_time = min(
                 [ps.speed_base_time]
                 + [
-                    pu
+                    pu + timedelta(seconds=self._debounce_s)
                     for pu, e in ((ps.prev_update_a, entity_a), (ps.prev_update_b, entity_b))
                     if pu is not None and e in pending
                 ]
@@ -935,7 +935,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     - min(
                         [ps.last_fix_time]
                         + [
-                            pu
+                            pu + timedelta(seconds=self._debounce_s)
                             for pu, e in (
                                 (ps.prev_update_a, entity_a),
                                 (ps.prev_update_b, entity_b),

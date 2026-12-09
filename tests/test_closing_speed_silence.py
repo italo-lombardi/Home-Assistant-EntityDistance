@@ -4,7 +4,7 @@ Sequences are the real production fix histories behind two observed speed spikes
 (331.7 and 547.8 km/h for real ~26 km/h moves).
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 from custom_components.entity_distance.models import pair_key
@@ -88,3 +88,22 @@ def test_first_fix_per_device_after_restart_publishes_no_speed():
         ]
     )
     assert result.closing_speed_kmh is not None
+
+
+def test_single_device_stream_with_debounce_not_biased():
+    """Debounce 3 s: fixes arrive every 30 s, are calculated 3 s later. delta_s must stay
+    30 s (not 33): 250 m / 30 s = 30 km/h, closing speed must not read ~27."""
+    coord = _make_coord_coordinator(entities=[A, B], max_speed_kmh=1000.0)
+    coord._debounce_s = 3.0
+    ps = coord._pair_states[pair_key(A, B)]
+    result = None
+    for i, dist in enumerate([1000.0, 1250.0, 1500.0]):
+        arrival = datetime.fromisoformat("2026-12-09T12:00:00+00:00") + timedelta(seconds=30 * i)
+        now = arrival + timedelta(seconds=3)
+        sa, sb = make_state(A, 51.5, -0.1, accuracy=0), make_state(B, 51.5, -0.1, accuracy=0)
+        coord.hass.states.get.side_effect = lambda e, sa=sa, sb=sb: {A: sa, B: sb}[e]
+        coord.hass.states.async_all.return_value = []
+        ps.prev_update_b, ps.last_update_b = ps.last_update_b, arrival
+        with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=dist):
+            result = coord._calc_pair(ps, A, B, now, {B})
+    assert 29.5 < result.closing_speed_kmh < 30.5

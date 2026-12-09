@@ -10,6 +10,8 @@ const { classes, helpers } = await captureCard("entity-distance-avatar-card.js",
   "_formatTs",
   "_formatDate",
   "_slug",
+  "_getPairs",
+  "_pairEntities",
   "_initials",
   "_nameHue",
   "_zoneColor",
@@ -22,6 +24,8 @@ const {
   _formatTs,
   _formatDate,
   _slug,
+  _getPairs,
+  _pairEntities,
   _initials,
   _nameHue,
   _zoneColor,
@@ -106,15 +110,52 @@ test("_formatDate: null for junk, non-null string for a valid date", () => {
   assert.match(out, /2026/);
 });
 
-test("_slug: strips sensor. prefix and _distance suffix", () => {
-  assert.equal(_slug("sensor.alice_bob_distance"), "alice_bob");
-  assert.equal(_slug("sensor.x_distance"), "x");
+test("_slug: strips sensor. prefix and _settings suffix", () => {
+  assert.equal(_slug("sensor.alice_bob_settings"), "alice_bob");
+  assert.equal(_slug("sensor.x_settings"), "x");
 });
 
 test("_slug: rejects ids missing prefix or suffix", () => {
   assert.equal(_slug("light.kitchen"), null);
   assert.equal(_slug("sensor.alice_bob"), null);
-  assert.equal(_slug("alice_bob_distance"), null);
+  assert.equal(_slug("sensor.alice_bob_distance"), null);
+  assert.equal(_slug("alice_bob_settings"), null);
+});
+
+// Pair discovery goes through the per-pair Settings sensor (K51): it keeps
+// entity_a/entity_b when the pair's distance sensor is unavailable.
+const settings = (slug, a, b) => ({
+  [`sensor.${slug}_settings`]: {
+    entity_id: `sensor.${slug}_settings`,
+    state: "proximity ≤ 200m",
+    attributes: a ? { entity_a: a, entity_b: b } : {},
+  },
+});
+const unavailableDistance = (slug) => ({
+  [`sensor.${slug}_distance`]: {
+    entity_id: `sensor.${slug}_distance`,
+    state: "unavailable",
+    attributes: { friendly_name: "Alice & Bob Distance" }, // no entity_a/entity_b
+  },
+});
+
+test("_getPairs: discovered via Settings sensor even when distance is unavailable", () => {
+  const states = {
+    ...settings("alice_bob", "person.alice", "person.bob"),
+    ...unavailableDistance("alice_bob"),
+    ...settings("entity_distance_alice_bob_carol"), // group-level settings: no entity_a
+  };
+  assert.deepEqual(_getPairs({ states }).map((p) => p.slug), ["alice_bob"]);
+});
+
+test("_pairEntities: reads entity ids from the Settings sensor", () => {
+  const states = settings("alice_bob", "person.alice", "person.bob");
+  const found = _pairEntities({ states }, "alice_bob");
+  assert.equal(found.entityA, "person.alice");
+  assert.equal(found.entityB, "person.bob");
+  const missing = _pairEntities({ states }, "missing");
+  assert.equal(missing.entityA, undefined);
+  assert.equal(missing.entityB, undefined);
 });
 
 test("_initials: 1-2 letters, upper-cased", () => {
@@ -149,4 +190,67 @@ test("_dirIcon/_dirColor: direction glyphs and colours", () => {
   assert.match(_dirColor("approaching"), /edpc-approach/);
   assert.match(_dirColor("diverging"), /edpc-diverge/);
   assert.match(_dirColor("stationary"), /secondary-text-color/);
+});
+
+// ── render (K59, K60) ────────────────────────────────────────────────────────
+
+function renderAvatar(config, states) {
+  const Card = classes["entity-distance-avatar-card"];
+  const card = new Card();
+  card.setConfig({ slug: "alice_bob", ...config });
+  card.hass = { states };
+  return card.render().__html;
+}
+
+const baseStates = (direction, extraAttrs = {}) => ({
+  "binary_sensor.alice_bob_in_proximity": { state: "off", attributes: {} },
+  "sensor.alice_bob_distance": {
+    state: "1500",
+    attributes: { friendly_name: "Alice & Bob Distance" },
+  },
+  "sensor.alice_bob_settings": {
+    state: "x",
+    attributes: { entity_a: "person.alice", entity_b: "person.bob", ...extraAttrs },
+  },
+  "sensor.alice_bob_direction": { state: direction, attributes: {} },
+  "sensor.alice_bob_approach_speed": { state: "5.0", attributes: {} },
+  "person.alice": {
+    state: "home",
+    attributes: { friendly_name: "Alice", entity_picture: "/api/image/serve/alice" },
+  },
+  "person.bob": { state: "not_home", attributes: { friendly_name: "Bob" } },
+});
+
+test("avatar speed label follows direction (K59)", () => {
+  assert.match(renderAvatar({}, baseStates("approaching")), /Approach speed/);
+  assert.match(renderAvatar({}, baseStates("diverging")), /Diverging speed/);
+  assert.doesNotMatch(renderAvatar({}, baseStates("diverging")), /Approach speed/);
+});
+
+test("avatar uses entity_a/entity_b from the pair when not configured (K60)", () => {
+  const out = renderAvatar({}, baseStates("approaching"));
+  assert.match(out, /<img src="\/api\/image\/serve\/alice"/); // picture of resolved person.alice
+  assert.match(out, /person-name">Alice</); // real friendly name, not split from the title
+  assert.match(out, /person-name">Bob</);
+});
+
+test("avatar: configured entity_a overrides the resolved one (K60)", () => {
+  const states = {
+    ...baseStates("approaching"),
+    "person.zed": { state: "home", attributes: { friendly_name: "Zed" } },
+  };
+  assert.match(renderAvatar({ entity_a: "person.zed" }, states), /person-name">Zed</);
+});
+
+// ── editor shows the real default for absent keys (K54) ──────────────────────
+
+test("avatar editor: absent default-on key renders checked, default-off unchecked", () => {
+  const Editor = classes["entity-distance-avatar-card-editor"];
+  const ed = new Editor();
+  ed.setConfig({ slug: "a_b" }); // minimal YAML: no show_* keys
+  assert.match(ed._checkRow("show_entity_states", "L").__html, /\.checked=true/);
+  assert.match(ed._checkRow("show_altitude", "L").__html, /\.checked=false/);
+  ed.setConfig({ slug: "a_b", show_entity_states: false, show_altitude: true });
+  assert.match(ed._checkRow("show_entity_states", "L").__html, /\.checked=false/);
+  assert.match(ed._checkRow("show_altitude", "L").__html, /\.checked=true/);
 });

@@ -41,18 +41,26 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
 
   // ─── helpers ────────────────────────────────────────────────────────────────
 
-  // Pair sensors have entity_a/entity_b attributes set by DistanceSensor.
-  // Group sensors (entity_distance_ prefix) do NOT have these attributes.
-  // Slug = entity_id minus "sensor." prefix and "_distance" suffix.
+  // Pair sensors are discovered through the per-pair Settings sensor: it carries
+  // entity_a/entity_b and only goes unavailable when the coordinator fails. The
+  // distance sensor drops its attributes once the pair is unavailable (signal lost
+  // past the grace window), which used to make the pair vanish from the cards.
+  // Group-level Settings sensors have no entity_a/entity_b and are skipped.
+  // Slug = entity_id minus "sensor." prefix and "_settings" suffix.
   function _slug(id) {
-    if (!id.startsWith("sensor.") || !id.endsWith("_distance")) return null;
-    return id.slice("sensor.".length, -"_distance".length);
+    if (!id.startsWith("sensor.") || !id.endsWith("_settings")) return null;
+    return id.slice("sensor.".length, -"_settings".length);
+  }
+
+  function _pairEntities(hass, slug) {
+    const a = hass.states[`sensor.${slug}_settings`]?.attributes;
+    return { entityA: a?.entity_a, entityB: a?.entity_b };
   }
 
   function _getPairs(hass) {
     return Object.keys(hass.states)
       .filter(id => {
-        if (!id.startsWith("sensor.") || !id.endsWith("_distance")) return false;
+        if (!id.startsWith("sensor.") || !id.endsWith("_settings")) return false;
         const s = hass.states[id];
         return s?.attributes?.entity_a != null;
       })
@@ -181,6 +189,30 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
     if (dir === "diverging") return "var(--edc-diverge, #f44336)";
     return "var(--secondary-text-color)";
   }
+
+  // ─── card defaults (also read by the editor so absent keys show their real value) ─
+
+  const DEFAULTS = {
+    show_distance: true,
+    show_direction: true,
+    show_zone: true,
+    show_proximity_badge: true,
+    show_speed: true,
+    show_eta: true,
+    show_altitude: false,
+    show_proximity_duration: false,
+    show_today_time: true,
+    show_last_seen: false,
+    show_today_zone_times: false,
+    show_gps_accuracy: false,
+    show_last_update: false,
+    show_update_count: false,
+    show_entity_states: true,
+    show_proximity_rate: false,
+    show_unaccounted_time: false,
+    show_settings: false,
+    compact: false,
+  };
 
   // ─── card styles ─────────────────────────────────────────────────────────────
 
@@ -516,54 +548,12 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
     static getStubConfig(hass) {
       const pairs = _getPairs(hass);
       const slug = pairs.length > 0 ? pairs[0].slug : "";
-      return {
-        slug,
-        show_distance: true,
-        show_direction: true,
-        show_zone: true,
-        show_proximity_badge: true,
-        show_speed: true,
-        show_eta: true,
-        show_altitude: false,
-        show_proximity_duration: false,
-        show_today_time: true,
-        show_last_seen: false,
-        show_today_zone_times: false,
-        show_gps_accuracy: false,
-        show_last_update: false,
-        show_update_count: false,
-        show_entity_states: true,
-        show_proximity_rate: false,
-        show_unaccounted_time: false,
-        show_settings: false,
-        compact: false,
-      };
+      return { slug, ...DEFAULTS };
     }
 
     setConfig(config) {
       if (!config.slug) throw new Error("entity-distance-pair-card: 'slug' is required.");
-      this._config = {
-        show_distance: true,
-        show_direction: true,
-        show_zone: true,
-        show_proximity_badge: true,
-        show_speed: true,
-        show_eta: true,
-        show_altitude: false,
-        show_proximity_duration: false,
-        show_today_time: true,
-        show_last_seen: false,
-        show_today_zone_times: false,
-        show_gps_accuracy: false,
-        show_last_update: false,
-        show_update_count: false,
-        show_entity_states: true,
-        show_proximity_rate: false,
-        show_unaccounted_time: false,
-        show_settings: false,
-        compact: false,
-        ...config,
-      };
+      this._config = { ...DEFAULTS, ...config };
     }
 
     getCardSize() { return this._config?.compact ? 3 : 4; }
@@ -600,9 +590,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
         id.startsWith(`${p}_last_update_`) ||
         id.startsWith(`${p}_update_count_`)
       );
-      const distState = this.hass?.states[`${p}_distance`];
-      const entityA = distState?.attributes?.entity_a;
-      const entityB = distState?.attributes?.entity_b;
+      const { entityA, entityB } = _pairEntities(this.hass, slug);
       if (entityA) base.push(entityA);
       if (entityB) base.push(entityB);
       return [...base, ...dynamic];
@@ -659,9 +647,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
       const dirColor = _dirColor(direction);
 
       // Entity states
-      const distState = this.hass.states[`sensor.${slug}_distance`];
-      const entityA = distState?.attributes?.entity_a;
-      const entityB = distState?.attributes?.entity_b;
+      const { entityA, entityB } = _pairEntities(this.hass, slug);
       const nameA = entityA ? (this.hass.states[entityA]?.attributes?.friendly_name || entityA.replace(/^[^.]+\./, "").replace(/_/g, " ").replace(/\b\w/g, x => x.toUpperCase())) : null;
       const nameB = entityB ? (this.hass.states[entityB]?.attributes?.friendly_name || entityB.replace(/^[^.]+\./, "").replace(/_/g, " ").replace(/\b\w/g, x => x.toUpperCase())) : null;
       const stateA = _entityStateLabel(this.hass, entityA);
@@ -848,9 +834,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
     // Returns { a: {metric, val}, b: {metric, val} } ordered by entity_a/entity_b from distance sensor.
     _diagSplit(slug, prefix, unit, isTs) {
       const p = `sensor.${slug}_${prefix}`;
-      const distState = this.hass.states[`sensor.${slug}_distance`];
-      const entityA = distState?.attributes?.entity_a;
-      const entityB = distState?.attributes?.entity_b;
+      const { entityA, entityB } = _pairEntities(this.hass, slug);
       const nameA = entityA ? this._personNameFromId(entityA) : null;
       const nameB = entityB ? this._personNameFromId(entityB) : null;
 
@@ -872,15 +856,17 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
         return { val };
       };
 
-      // Match IDs to A/B: suffix after prefix = person name slug
+      // Match IDs to A/B by the owner name each sensor carries in its friendly name,
+      // "GPS Accuracy (Alice)". Slugifying the name instead breaks on accents and
+      // punctuation, and "update_count_last_30_min_<name>" never matched at all.
+      const owner = (id) => /\(([^()]*)\)\s*$/.exec(this.hass.states[id]?.attributes?.friendly_name || "")?.[1];
       let idA = null, idB = null;
-      for (const id of ids) {
-        const suffix = id.slice(p.length).toLowerCase();
-        const aSlug = nameA ? nameA.toLowerCase().replace(/\s+/g, "_").replace(/[^a-z0-9_]/g, "") : null;
-        if (aSlug && suffix === aSlug) { idA = id; } else { idB = id; }
+      if (nameA !== nameB) {
+        idA = ids.find(id => owner(id) === nameA) || null;
+        idB = ids.find(id => owner(id) === nameB) || null;
       }
-      if (!idA && ids.length > 1) { idA = ids[0]; idB = ids[1]; }
-      else if (!idA && ids.length > 0) { idA = ids[0]; }
+      // Names not found (renamed entity, identical names): fall back to creation order.
+      if (!idA || !idB) { idA = ids[0] || null; idB = ids[1] || null; }
 
       return {
         a: idA ? _parse(idA) : null,
@@ -1016,7 +1002,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
     _checkRow(key, label) {
       return html`
         <label class="check-row">
-          <input type="checkbox" .checked=${this._config[key] === true}
+          <input type="checkbox" .checked=${(this._config[key] ?? DEFAULTS[key]) === true}
             @change=${e => this._check(key, e)} />
           <span>${label}</span>
         </label>`;

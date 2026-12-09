@@ -53,7 +53,7 @@ def test_bad_samples_rejected():
     det.observe(50.0 + STEP_DEG, 8.0, 10.0, T0 + timedelta(seconds=60), 0.0)  # stationary reading
     det.observe(50.0 + 2 * STEP_DEG, 8.0, 150.0, T0 + timedelta(seconds=120), 5.0)  # poor GPS
     det.observe(50.0 + 3 * STEP_DEG, 8.0, 10.0, T0 + timedelta(seconds=125), 5.0)  # dt < 30 s
-    det.observe(50.0 + 3.0001 * STEP_DEG, 8.0, 10.0, T0 + timedelta(seconds=200), 5.0)  # < 200 m
+    det.observe(50.0 + 2.0001 * STEP_DEG, 8.0, 10.0, T0 + timedelta(seconds=200), 5.0)  # < 200 m
     det.observe(50.0 + 5 * STEP_DEG, 8.0, 10.0, T0 + timedelta(seconds=2000), 5.0)  # dt > 900 s
     det.observe(50.0 + 6 * STEP_DEG, 8.0, 10.0, T0 + timedelta(seconds=2060), None)  # no speed
     assert det.ratios == []
@@ -91,3 +91,12 @@ def test_is_companion_false_when_not_in_registry():
 
 def test_is_companion_false_when_registry_unavailable():
     assert _coord(raises=True) is False
+
+
+def test_fast_reporting_tracker_learns():
+    """n=1: fixes every 10 s / 29 s keep the anchor until >= 30 s have passed."""
+    for step_s, lat_step in ((10, 0.0018), (29, 0.0052)):  # ~20 m/s northbound
+        det = SpeedUnitDetector()
+        for i in range(400):
+            det.observe(50.0 + i * lat_step, 8.0, 10.0, T0 + timedelta(seconds=i * step_s), 20.0)
+        assert det.factor == 3.6, step_s

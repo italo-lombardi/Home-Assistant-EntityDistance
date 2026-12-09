@@ -82,6 +82,8 @@ class SpeedUnitDetector:
     ) -> None:
         if self.prev_lat == lat and self.prev_lon == lon:
             return  # no new position (timer tick or attribute-only update)
+        if self.prev_time is not None and (now - self.prev_time).total_seconds() < 30.0:
+            return  # keep the anchor until >= 30 s old, so fast reporters still yield samples
         prev_lat, prev_lon, prev_time = self.prev_lat, self.prev_lon, self.prev_time
         self.prev_lat, self.prev_lon, self.prev_time = lat, lon, now
         if (
@@ -94,7 +96,7 @@ class SpeedUnitDetector:
         ):
             return
         dt = (now - prev_time).total_seconds()
-        if not 30.0 <= dt <= 900.0:
+        if dt > 900.0:
             return
         dist = ha_distance(prev_lat, prev_lon, lat, lon)
         if dist is None or dist < 200.0:

@@ -258,3 +258,4 @@ class TestPersistence:
         assert saved[store_key]["today_proximity_seconds"] == 300.0
         assert saved[store_key]["today_zone_seconds"] == {"very_far": 1200.0}
         assert saved[store_key]["proximity_duration_s"] == 60.0
+        assert dt_util.parse_datetime(saved[store_key]["saved_at"]) is not None

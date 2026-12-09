@@ -479,6 +479,71 @@ class TestSpeedFilterSparseFixBaseline:
         assert ps.speed_base_distance_m == 1_000_000.0
 
 
+class TestSpeedFilterSilentDevice:
+    """n=2: a silent device's first sparse fix is judged over ITS silence, not the other
+    device's last update."""
+
+    def _calc(self, pending, prev_update_a, new_dist=11_500.0):
+        coord = _make_coord_coordinator(max_speed_kmh=1000.0)
+        ps = coord._pair_states[pair_key("person.alice", "person.bob")]
+        now = datetime.now().astimezone()
+        ps.speed_base_distance_m = 1000.0
+        ps.speed_base_time = now - timedelta(seconds=30)  # Bob's last update re-stamped it
+        ps.prev_update_a = None if prev_update_a is None else now - timedelta(seconds=prev_update_a)
+        state_a = make_state("person.alice", 51.5, -0.1, accuracy=10.0)
+        state_b = make_state("person.bob", 51.5, -0.1, accuracy=10.0)
+        coord.hass.states.get.side_effect = lambda eid: (
+            state_a if eid == "person.alice" else state_b
+        )
+        coord.hass.states.async_all.return_value = []
+        with patch(
+            "custom_components.entity_distance.coordinator.ha_distance", return_value=new_dist
+        ):
+            return coord._calc_pair(ps, "person.alice", "person.bob", now, pending)
+
+    def test_silent_device_first_fix_not_rejected(self):
+        # ~10.5 km in 600 s of Alice silence = ~63 km/h, not 10.5 km in 30 s = 1260 km/h.
+        assert self._calc({"person.alice"}, 600).data_valid is True
+
+    def test_teleport_still_rejected_over_silence(self):
+        # 450 km over the same 600 s of silence is still impossible.
+        r = self._calc({"person.alice"}, 600, new_dist=450_000.0)
+        assert r.last_error == "speed_filter"
+
+    def test_other_device_pending_keeps_baseline(self):
+        # Bob (not Alice) arrived: Alice's old silence is irrelevant -> still filtered.
+        assert self._calc({"person.bob"}, 600).last_error == "speed_filter"
+
+    def test_no_previous_arrival_keeps_baseline(self):
+        assert self._calc({"person.alice"}, None).last_error == "speed_filter"
+
+
+class TestPrevUpdateTracking:
+    def test_prev_update_is_arrival_before_the_batch(self):
+        coord = _make_coord_coordinator()
+        k = pair_key("person.alice", "person.bob")
+        ps = coord._pair_states[k]
+        coord._debouncer = MagicMock()
+        coord._debouncer.async_call = MagicMock(return_value=None)
+        coord.hass.async_create_task = MagicMock()
+        coord._entity_to_pairs = {"person.alice": [k], "person.bob": [k]}
+        coord._pending_updates = set()
+        t_old = datetime.now().astimezone() - timedelta(minutes=10)
+        ps.last_update_a = t_old
+
+        def _ev(eid):
+            return MagicMock(
+                data={"entity_id": eid, "old_state": None, "new_state": MagicMock(state="x")}
+            )
+
+        coord._async_state_changed(_ev("person.alice"))
+        coord._async_state_changed(_ev("person.alice"))  # same batch: must not move it
+        coord._async_state_changed(_ev("person.bob"))
+        coord._async_state_changed(_ev("person.bob"))
+        assert ps.prev_update_a == t_old
+        assert ps.prev_update_b is None
+
+
 class TestSpeedFilterRealZone:
     """ED-B13: a real zone.* side is a fixed point, so the person's teleport is still filtered."""
 

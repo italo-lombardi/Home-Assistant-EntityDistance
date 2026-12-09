@@ -82,6 +82,8 @@ class SpeedUnitDetector:
     ) -> None:
         if self.prev_lat == lat and self.prev_lon == lon:
             return  # no new position (timer tick or attribute-only update)
+        if self.prev_time is not None and (now - self.prev_time).total_seconds() < 30.0:
+            return  # keep the anchor until >= 30 s old, so fast reporters still yield samples
         prev_lat, prev_lon, prev_time = self.prev_lat, self.prev_lon, self.prev_time
         self.prev_lat, self.prev_lon, self.prev_time = lat, lon, now
         if (
@@ -94,7 +96,7 @@ class SpeedUnitDetector:
         ):
             return
         dt = (now - prev_time).total_seconds()
-        if not 30.0 <= dt <= 900.0:
+        if dt > 900.0:
             return
         dist = ha_distance(prev_lat, prev_lon, lat, lon)
         if dist is None or dist < 200.0:
@@ -189,6 +191,11 @@ class PairState:
     # last_update_* so the Last Update sensor never shows a synthetic arrival. Transient.
     resync_ref_a: datetime | None = None
     resync_ref_b: datetime | None = None
+    # Arrival before the current pending batch (last_update_* is overwritten at event
+    # time, before the calc). Lets the speed filter measure a silent device's first fix
+    # over its own silence. Transient.
+    prev_update_a: datetime | None = None
+    prev_update_b: datetime | None = None
 
     update_count_a: int = 0
     update_count_b: int = 0

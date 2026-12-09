@@ -546,15 +546,20 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # entity (O(1) via reverse index). Counters track valid raw arrivals,
         # decoupled from the calc-pair hold/skip logic — so users see
         # update_count and last_update move together for valid observations.
+        first_of_batch = entity_id not in self._pending_updates
         for k in self._entity_to_pairs.get(entity_id, []):
             ps = self._pair_states[k]
             if entity_id == ps.entity_a_id:
+                if first_of_batch:
+                    ps.prev_update_a = ps.last_update_a
                 ps.last_update_a = now
                 if is_valid_arrival:
                     ps.update_count_a, ps.update_window_start_a = self._advance_window(
                         ps.update_count_a, ps.update_window_start_a, now
                     )
             else:
+                if first_of_batch:
+                    ps.prev_update_b = ps.last_update_b
                 ps.last_update_b = now
                 if is_valid_arrival:
                     ps.update_count_b, ps.update_window_start_b = self._advance_window(
@@ -836,7 +841,18 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             and self._max_speed_kmh > 0
             and abs(dist_m - ps.speed_base_distance_m) > noise_budget_m
         ):
-            delta_s = max(0.0, (now - ps.speed_base_time).total_seconds())
+            # The baseline is re-stamped by EITHER device moving the pair distance, so a
+            # device that was silent and now reports is measured over its own silence
+            # (its arrival before this batch), not the other device's last update.
+            base_time = min(
+                [ps.speed_base_time]
+                + [
+                    pu
+                    for pu, e in ((ps.prev_update_a, entity_a), (ps.prev_update_b, entity_b))
+                    if pu is not None and e in pending
+                ]
+            )
+            delta_s = max(0.0, (now - base_time).total_seconds())
             if delta_s >= 5.0:
                 adjusted_delta_m = abs(dist_m - ps.speed_base_distance_m) - noise_budget_m
                 implied_speed_kmh = adjusted_delta_m / delta_s * 3.6
@@ -1273,11 +1289,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                         )
                 else:
                     # Same-day expiry. In-hold ticks credited each active tick up to
-                    # prev_calc_time_snapshot; gap from hold_until to now credited here.
-                    # (window from last active tick → hold_until is intentionally not
-                    # credited — it was GPS-silent time with no confirmed position.)
+                    # prev_calc_time_snapshot; credit from there (not hold_until) to now so
+                    # the counters match proximity_duration_s, which spans the whole window.
+                    # No snapshot (fresh start) -> fall back to hold_until.
                     if hold_until is not None:
-                        gap_s = max(0.0, (now - hold_until).total_seconds())
+                        gap_start = min(prev_calc_time_snapshot or hold_until, hold_until)
+                        gap_s = max(0.0, (now - gap_start).total_seconds())
                         if gap_s > 0:
                             ps.today_proximity_seconds += gap_s
                             # ponytail: distance_m always set at line 638 before this block
@@ -1489,6 +1506,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         if self._unloaded or self.hass.is_stopping:
             return
         payload: dict = {}
+        saved_at = dt_util.now().isoformat()
         for k, ps in self._pair_states.items():
             today = ps.today_reset_date
             payload[f"{k[0]}__{k[1]}"] = {
@@ -1506,6 +1524,8 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 ),
                 "proximity_since": (ps.proximity_since.isoformat() if ps.proximity_since else None),
                 "prev_calc_time": (ps.prev_calc_time.isoformat() if ps.prev_calc_time else None),
+                # Age of the display values below: load skips them once older than grace.
+                "saved_at": saved_at,
                 # Persist last-known display values so sensors show them immediately
                 # after restart (inside a grace window) instead of unknown until the
                 # first live tick rebuilds them.
@@ -1606,7 +1626,14 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 # is still offline at boot, the stale value is shown for at most
                 # GRACE_WINDOW_S and then honestly goes unknown, instead of lingering
                 # indefinitely until the first live tick. A good first tick clears it.
-                stored_distance = blob.get("distance_m")
+                # Values older than the grace window are not shown as current (old stores
+                # without saved_at keep the previous behaviour).
+                saved_at_str = blob.get("saved_at")
+                display_too_old = bool(saved_at_str) and (
+                    (now_load - datetime.fromisoformat(saved_at_str)).total_seconds()
+                    > self._grace_window_s
+                )
+                stored_distance = None if display_too_old else blob.get("distance_m")
                 if stored_distance is not None:
                     ps.distance_m = float(stored_distance)
                     ps.last_bucket = blob.get("last_bucket")

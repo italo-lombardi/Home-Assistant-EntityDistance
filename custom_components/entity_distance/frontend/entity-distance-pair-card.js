@@ -93,11 +93,17 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
     return s.state;
   }
 
-  function _num(hass, slug, suffix) {
+  // Distance/speed sensors carry a device_class, so HA may display them in ft/mi/mph.
+  // Read them in the sensor's own unit and convert to metres / km/h before formatting.
+  const _TO_M = { m: 1, km: 1000, cm: 0.01, in: 0.0254, ft: 0.3048, yd: 0.9144, mi: 1609.344 };
+  const _TO_KMH = { "km/h": 1, "m/s": 3.6, mph: 1.609344, kn: 1.852 };
+
+  // `toBase` (_TO_M / _TO_KMH) converts by the sensor's unit_of_measurement; unknown/absent unit = raw.
+  function _num(hass, slug, suffix, toBase) {
     const v = _val(hass, slug, suffix);
     if (v === null) return null;
     const n = parseFloat(v);
-    return isNaN(n) ? null : n;
+    return isNaN(n) ? null : n * (toBase?.[_s(hass, slug, suffix).attributes?.unit_of_measurement] ?? 1);
   }
 
   function _formatDistance(m) {
@@ -132,8 +138,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
     if (!isoStr || isoStr === "unknown" || isoStr === "unavailable") return null;
     const d = new Date(isoStr);
     if (isNaN(d.getTime())) return null;
-    return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })
-      + " " + d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
   }
 
   function _formatTs(isoStr) {
@@ -168,13 +173,10 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
     if (!entityId) return null;
     const s = hass.states[entityId];
     if (!s || s.state === "unknown" || s.state === "unavailable") return null;
-    const state = s.state;
-    if (state === "home") return "Home";
-    if (state === "not_home") return "Away";
-    const zoneId = `zone.${state}`;
-    const zone = hass.states[zoneId];
-    if (zone?.attributes?.friendly_name) return zone.attributes.friendly_name;
-    return state.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+    // A tracker in a zone other than home reports the zone's friendly name as its state.
+    if (s.state === "home") return "Home";
+    if (s.state === "not_home") return "Away";
+    return s.state;
   }
 
   function _dirIcon(dir) {
@@ -552,7 +554,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
 
     static getStubConfig(hass) {
       const pairs = _getPairs(hass);
-      const slug = pairs.length > 0 ? pairs[0].slug : "";
+      const slug = pairs.length > 0 ? pairs[0].slug : "pair_slug"; // placeholder: setConfig requires a slug
       return { slug, ...DEFAULTS };
     }
 
@@ -578,10 +580,9 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
       const p = `sensor.${slug}`;
       const base = [
         `binary_sensor.${slug}_in_proximity`,
-        `${p}_distance`, `${p}_direction`, `${p}_direction_level`, `${p}_proximity_zone`,
+        `${p}_distance`, `${p}_direction`, `${p}_proximity_zone`,
         `${p}_approach_speed`, `${p}_estimated_arrival_time`,
         `${p}_elevation_difference`,
-        `binary_sensor.${slug}_same_altitude`,
         `${p}_proximity_duration`, `${p}_proximity_tracking_started`,
         `${p}_proximity_rate`, `${p}_today_proximity_time`,
         `${p}_today_unaccounted_time`, `${p}_last_seen_together`,
@@ -626,10 +627,10 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
         : html`<strong>${rawLabel.replace(/\s*distance\s*$/i, "")}</strong>`;
       const compactClass = c.compact ? "compact" : "";
 
-      const distM = _num(this.hass, slug, "distance");
+      const distM = _num(this.hass, slug, "distance", _TO_M);
       const direction = _val(this.hass, slug, "direction");
       const bucket = _val(this.hass, slug, "proximity_zone");
-      const speedKmh = _num(this.hass, slug, "approach_speed");
+      const speedKmh = _num(this.hass, slug, "approach_speed", _TO_KMH);
       const etaMin = _num(this.hass, slug, "estimated_arrival_time");
 
       // Altitude: read all values from elevation_difference sensor attributes.
@@ -638,7 +639,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
       const _elevAttrs = _elevState?.attributes || {};
       const altA = _elevAttrs.altitude_a_m ?? null;
       const altB = _elevAttrs.altitude_b_m ?? null;
-      const altDelta = _num(this.hass, slug, "elevation_difference");
+      const altDelta = _num(this.hass, slug, "elevation_difference", _TO_M);
       const proxDurMin = _num(this.hass, slug, "proximity_duration");
       const proxTrackingStarted = _val(this.hass, slug, "proximity_tracking_started");
       const proxRate = _num(this.hass, slug, "proximity_rate");
@@ -647,6 +648,14 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
       const lastSeen = _val(this.hass, slug, "last_seen_together");
       const settings = _val(this.hass, slug, "settings");
       const settingsAttrs = this.hass?.states?.[`sensor.${slug}_settings`]?.attributes || {};
+
+      const showDur = c.show_proximity_duration && proxDurMin !== null;
+      const showRate = c.show_proximity_rate && proxRate !== null;
+      const showToday = c.show_today_time && todayMin !== null;
+      const showLast = c.show_last_seen;
+      const showUnaccounted = c.show_unaccounted_time && unaccountedMin !== null && unaccountedMin > 0;
+      const showSettings = c.show_settings && settings;
+      const hasTimeStats = showDur || showRate || showToday || showLast || showUnaccounted || showSettings;
 
       const bucketLabel = bucket ? bucket.replace(/_/g, " ") : null;
       const zoneColor = bucket ? _zoneColor(bucket) : null;
@@ -730,16 +739,11 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
                   </span>
                 </div>` : nothing}
             </div>
-            ${this._hasTimeStats() || this._hasDiagnostics() ? html`<div class="divider"></div>` : nothing}
+            ${hasTimeStats || this._hasDiagnostics() ? html`<div class="divider"></div>` : nothing}
           ` : nothing}
 
           <!-- time-together stat boxes -->
-          ${this._hasTimeStats() ? html`${(() => {
-            const showDur = c.show_proximity_duration && proxDurMin !== null;
-            const showRate = c.show_proximity_rate && proxRate !== null;
-            const showToday = c.show_today_time && todayMin !== null;
-            const showLast = c.show_last_seen;
-            const showUnaccounted = c.show_unaccounted_time && unaccountedMin !== null && unaccountedMin > 0;
+          ${hasTimeStats ? html`${(() => {
             const todayLastCount = [showToday, showLast].filter(Boolean).length;
             const durRateCount = [showDur, showRate].filter(Boolean).length;
             return html`
@@ -772,7 +776,7 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
                     <span class="stat-box-value" style="color:#d97706">${_formatMinutes(unaccountedMin)}</span>
                     <span class="stat-box-sub">gap since last calculation</span>
                   </div>` : nothing}
-                ${c.show_settings && settings ? html`
+                ${showSettings ? html`
                   <div class="stat-box full-width" style="background:rgba(99,102,241,0.08);border:1px solid rgba(99,102,241,0.25)">
                     <span class="stat-box-label">⚙ Settings</span>
                     <span class="stat-box-value" style="color:#4338ca;font-size:13px;font-family:ui-monospace,monospace;line-height:1.5;white-space:normal;word-break:break-word">
@@ -854,10 +858,11 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
           val = _formatTs(s?.state);
         } else {
           const num = rawVal !== null ? parseFloat(rawVal) : NaN;
-          const isInt = unit === "" && !isNaN(num) && Number.isInteger(num);
+          const u = unit && (s?.attributes?.unit_of_measurement || unit); // "" = unitless
+          const isInt = u === "" && !isNaN(num) && Number.isInteger(num);
           val = rawVal === null ? "—" : (!isNaN(num)
-            ? `${isInt ? num : num.toFixed(1)}${unit ? " " + unit : ""}`
-            : `${rawVal}${unit ? " " + unit : ""}`);
+            ? `${isInt ? num : num.toFixed(1)}${u ? " " + u : ""}`
+            : `${rawVal}${u ? " " + u : ""}`);
         }
         return { val };
       };
@@ -918,11 +923,6 @@ customElements.whenDefined("ha-panel-lovelace").then(() => {
       const hasEta = c.show_eta && direction === "approaching" && etaMin !== null;
       const hasAlt = c.show_altitude && (altA !== null || altB !== null);
       return hasSpeed || hasEta || hasAlt;
-    }
-
-    _hasTimeStats() {
-      const c = this._config;
-      return c.show_proximity_duration || c.show_proximity_rate || c.show_today_time || c.show_last_seen || c.show_unaccounted_time || c.show_settings;
     }
 
     _hasDiagnostics() {

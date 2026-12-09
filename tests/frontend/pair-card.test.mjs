@@ -255,3 +255,95 @@ test("pair badge: unavailable/unknown -> neutral No signal, no Together now", ()
   }
   assert.match(renderPair("on"), /Together now/);
 });
+
+// ── unit-aware readings, state label, empty blocks (batch j) ─────────────────
+
+function renderPairWith(states, config = {}) {
+  const Card = classes["entity-distance-pair-card"];
+  const card = new Card();
+  card.setConfig({ slug: "alice_bob", ...config });
+  card.hass = {
+    states: {
+      "binary_sensor.alice_bob_in_proximity": { state: "off", attributes: {} },
+      "sensor.alice_bob_settings": {
+        state: "x",
+        attributes: { entity_a: "person.alice", entity_b: "person.bob" },
+      },
+      ...states,
+    },
+  };
+  return card.render().__html;
+}
+
+const withUnit = (state, unit) => ({ state, attributes: { unit_of_measurement: unit } });
+
+test("pair: distance/speed/accuracy honour the sensor's display unit (US customary)", () => {
+  const out = renderPairWith({
+    "sensor.alice_bob_distance": withUnit("3281", "ft"), // 1000 m
+    "sensor.alice_bob_approach_speed": withUnit("6.2", "mph"), // ~10 km/h
+    "sensor.alice_bob_direction": { state: "approaching", attributes: {} },
+  });
+  assert.match(out, /distance-value[^>]*>1\.0 km</);
+  assert.match(out, /10\.0 km\/h/);
+  // GPS accuracy diagnostic is labelled with the sensor's real unit, not "m".
+  const split = diagSplit(
+    { "sensor.p_gps_accuracy_x": { state: "32.8", attributes: { unit_of_measurement: "ft" } } },
+    "gps_accuracy_",
+    {}
+  );
+  assert.equal(split.a.val, "32.8 ft");
+});
+
+test("pair: missing/unknown unit attribute falls back to the raw number", () => {
+  const out = renderPairWith({
+    "sensor.alice_bob_distance": { state: "1500", attributes: {} },
+    "sensor.alice_bob_approach_speed": withUnit("5", "furlongs/fortnight"),
+  });
+  assert.match(out, /distance-value[^>]*>1\.5 km</);
+  assert.match(out, /5\.0 km\/h/);
+});
+
+test("pair: zone friendly name is shown verbatim, not title-cased", () => {
+  const out = renderPairWith({
+    "person.alice": { state: "Joe's Gym", attributes: { friendly_name: "Alice" } },
+    "person.bob": { state: "my_place", attributes: { friendly_name: "Bob" } },
+  });
+  assert.match(out, /entity-state-value">Joe's Gym</);
+  assert.match(out, /entity-state-value">my_place</);
+  assert.doesNotMatch(out, /Joe'S/);
+});
+
+test("pair: no empty stat-boxes/divider when every time-stat value is unavailable", () => {
+  const out = renderPairWith({
+    "sensor.alice_bob_distance": { state: "10", attributes: {} },
+    "sensor.alice_bob_today_proximity_time": { state: "unavailable", attributes: {} },
+  });
+  assert.doesNotMatch(out, /stat-boxes/);
+  const withValue = renderPairWith({
+    "sensor.alice_bob_distance": { state: "10", attributes: {} },
+    "sensor.alice_bob_today_proximity_time": { state: "30", attributes: {} },
+  });
+  assert.match(withValue, /Together today/);
+});
+
+test("pair: proximity-duration 'since' shows a date only", () => {
+  const out = renderPairWith(
+    {
+      "sensor.alice_bob_distance": { state: "10", attributes: {} },
+      "sensor.alice_bob_proximity_duration": { state: "30", attributes: {} },
+      "sensor.alice_bob_proximity_tracking_started": {
+        state: "2026-03-05T14:37:00+00:00",
+        attributes: {},
+      },
+    },
+    { show_proximity_duration: true }
+  );
+  assert.match(out, /since [^<]*2026</);
+  assert.doesNotMatch(out, /since [^<]*\d:\d\d/); // no time-of-day
+});
+
+test("pair: getStubConfig yields a config setConfig accepts, even with no pairs", () => {
+  const Card = classes["entity-distance-pair-card"];
+  const stub = Card.getStubConfig({ states: {} });
+  assert.doesNotThrow(() => new Card().setConfig(stub));
+});

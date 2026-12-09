@@ -97,6 +97,12 @@ export function captureCard(filename, helperNames = []) {
     },
     document: { createElement: () => ({}) },
     window: { customCards: [] },
+    CustomEvent: class CustomEvent {
+      constructor(type, init) {
+        this.type = type;
+        Object.assign(this, init);
+      }
+    },
     console: { info: () => {} },
     Math,
     Date,

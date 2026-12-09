@@ -131,6 +131,8 @@ Each configured group creates one HA device (the group) with per-pair sub-device
 | 4 | 6 | 276 + 4 group + 2 buttons |
 | 5 | 10 | 460 + 4 group + 2 buttons |
 
+> **Units:** the distance, altitude and speed sensors report metres and km/h, but Home Assistant shows them in the unit system of the user (US customary shows ft/mi and mph). The m and km/h values in the tables below and any numeric threshold in your automations (`numeric_state`, `above`/`below`) apply to the sensor's *display* unit. Set the sensor's unit in its entity settings to m / km/h, or convert in a template - see the note at the top of [AUTOMATION_EXAMPLES.md](AUTOMATION_EXAMPLES.md). The zone limits you configure are always in metres.
+
 ### Pair Sensors
 
 | Entity | Description | Device Class |

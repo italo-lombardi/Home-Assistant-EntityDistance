@@ -1149,6 +1149,32 @@ class TestOneSideZoneFallbackDirection:
         r2 = self._tick(coord, ps, t0 + timedelta(minutes=4), 4920.0)
         assert r2.direction == "approaching"
 
+    def test_scanner_keepalive_does_not_flap_direction_or_baseline(self):
+        # The fixed scanner side cannot have moved: its own update is not a fix, so it must not
+        # commit stationary/0, advance the baseline, or change the held verdict.
+        coord, ps, t0 = self._setup()
+        self._tick(coord, ps, t0, 5000.0)
+        for i, d in enumerate([4000.0, 3000.0, 2000.0], start=1):
+            t = t0 + timedelta(minutes=2 * i)
+            fix = self._tick(coord, ps, t, d)
+            base = (ps.last_fix_distance_m, ps.last_fix_time)
+            r = self._tick(coord, ps, t + timedelta(seconds=30), d, pending=("person.alice",))
+            assert r.direction == "approaching"
+            assert r.closing_speed_kmh == fix.closing_speed_kmh
+            assert r.eta_minutes == fix.eta_minutes
+            assert (ps.last_fix_distance_m, ps.last_fix_time) == base
+
+    def test_scanner_keepalives_do_not_reset_marginal_move_hysteresis(self):
+        coord, ps, t0 = self._setup()
+        self._tick(coord, ps, t0, 5000.0)
+        t1 = t0 + timedelta(minutes=2)
+        assert self._tick(coord, ps, t1, 4960.0).direction == "stationary"
+        assert ps.direction_candidate_count == 1
+        self._tick(coord, ps, t1 + timedelta(seconds=30), 4960.0, pending=("person.alice",))
+        assert ps.direction_candidate_count == 1
+        r = self._tick(coord, ps, t0 + timedelta(minutes=4), 4920.0)
+        assert r.direction == "approaching"
+
     def test_gps_to_scanner_switch_restarts_baseline_without_fake_direction(self):
         # Alice has real GPS at the zone centre, then drops to the scanner: the coordinates
         # swap between a GPS fix and the zone centre, which must not look like movement.
@@ -1159,8 +1185,10 @@ class TestOneSideZoneFallbackDirection:
         ps.direction = "approaching"  # stale verdict from the GPS era
         r = self._tick(coord, ps, t0 + timedelta(minutes=4), 5000.0, pending=("person.alice",))
         assert r.direction is None  # flags changed: no direction for that tick
-        assert ps.last_fix_time == t0 + timedelta(minutes=4)  # baseline restarted
+        assert ps.last_fix_time is None  # baseline dropped; the scanner's update is not a fix
         r = self._tick(coord, ps, t0 + timedelta(minutes=6), 4000.0)
+        assert r.direction is None  # Bob's next fix re-seeds
+        r = self._tick(coord, ps, t0 + timedelta(minutes=8), 3000.0)
         assert r.direction == "approaching"
 
     def test_scanner_to_gps_switch_no_false_direction(self):

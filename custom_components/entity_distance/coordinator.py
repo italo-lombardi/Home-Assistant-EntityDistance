@@ -860,7 +860,13 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         closing_speed_kmh: float | None = None
         eta_minutes: float | None = None
         direction_teleport_rejected = False
-        has_new_fix = bool(pending & {entity_a, entity_b})
+        # A fixed scanner zone-fallback side cannot have moved, so its keepalive is not a fix:
+        # with exactly one such side only the other (GPS) side counts (else delta=0 -> false
+        # stationary + baseline/hysteresis reset). Both-GPS and both-fallback keep old rule.
+        if zone_fallback_a != zone_fallback_b:
+            has_new_fix = (entity_b if zone_fallback_a else entity_a) in pending
+        else:
+            has_new_fix = bool(pending & {entity_a, entity_b})
         # F5: True once a real-fix delta spanned a physically meaningful interval
         # (>= DIRECTION_MIN_INTERVAL_S). Stays False on the first-ever fix (no baseline)
         # and on a too-short rapid-fix pair — both leave direction held and the baseline

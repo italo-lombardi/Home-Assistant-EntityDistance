@@ -1261,3 +1261,55 @@ class TestOneSideZoneFallbackDirection:
         r = self._tick(coord, ps, t0 + timedelta(minutes=12, seconds=30), 3000.0, pending=())
         assert coord._resync_holding[k] is False
         assert r.direction == "approaching"
+
+    @pytest.mark.parametrize("gps_id", ["device_tracker.bob", "person.bob"])
+    def test_silent_gps_side_not_masked_by_scanner_keepalives(self, gps_id):
+        # Alice (scanner) keeps emitting keepalives; the GPS phone dies. Her keepalives must
+        # not keep the pair "fresh": the hold arms, and its expiry tick lands on stationary/0
+        # (delta 0 against the last fix, same as the both-silent pair path) instead of a frozen
+        # "approaching / ETA" for hours. gps_id param flips which side is entity_a.
+        zone = make_zone_state("zone.home", 51.5, -0.1, radius=100.0)
+        alice = self._SCANNER
+        hass = _make_hass(zone_states=[zone])
+        coord = _make_coord_coordinator(
+            entities=["person.alice", gps_id],
+            entry_threshold_m=500.0,
+            exit_threshold_m=500.0,
+            resync_silence_s=600.0,
+            resync_hold_s=60.0,
+            hass=hass,
+        )
+        k = pair_key("person.alice", gps_id)
+        ps = coord._pair_states[k]
+        t0 = datetime.now().astimezone()
+        domain = gps_id.split(".")[0]
+
+        def tick(t, km, pending):
+            bob = make_state(gps_id, 51.5 + km / 111.2, -0.1, accuracy=10, domain=domain)
+            hass.states.get.side_effect = {
+                "person.alice": alice,
+                "zone.home": zone,
+                gps_id: bob,
+            }.get
+            if "person.alice" in pending:
+                setattr(
+                    ps, "last_update_a" if ps.entity_a_id == "person.alice" else "last_update_b", t
+                )
+            if gps_id in pending:
+                setattr(ps, "last_update_a" if ps.entity_a_id == gps_id else "last_update_b", t)
+            return coord._calc_pair(ps, ps.entity_a_id, ps.entity_b_id, t, set(pending))
+
+        tick(t0, 5.0, {gps_id})
+        tick(t0 + timedelta(minutes=2), 4.0, {gps_id})
+        r = tick(t0 + timedelta(minutes=4), 3.0, {gps_id})
+        assert r.direction == "approaching" and r.eta_minutes is not None
+        # Phone dies at +4 min; alice's keepalives continue.
+        r = tick(t0 + timedelta(minutes=10), 3.0, {"person.alice"})
+        assert coord._resync_holding[k] is False  # only 6 min silent: not yet stale
+        r = tick(t0 + timedelta(minutes=15), 3.0, {"person.alice"})
+        assert coord._resync_holding[k] is True
+        for minutes in (16.5, 60, 600):
+            r = tick(t0 + timedelta(minutes=minutes), 3.0, {"person.alice"})
+            assert r.direction == "stationary", minutes
+            assert r.closing_speed_kmh == 0.0
+            assert r.eta_minutes is None

@@ -1172,9 +1172,14 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # is always huge; treating that as a resync condition causes a permanent loop.
         # Zone-fallback persons DO emit state_changed (scanner keepalives) so they
         # participate in staleness checking; use _is_zone() not the composite flag.
+        # Exception: a scanner zone-fallback side paired with a GPS side is a fixed point, so
+        # its keepalives say nothing about the pair and must not mask the GPS side's silence
+        # (else a dead phone leaves the last direction/ETA frozen for hours).
         if self._resync_silence_s > 0:
-            _check_a = not _is_zone(state_a) and ps.last_update_a is not None
-            _check_b = not _is_zone(state_b) and ps.last_update_b is not None
+            _fixed_a = zone_fallback_a and not (zone_fallback_b or _is_zone(state_b))
+            _fixed_b = zone_fallback_b and not (zone_fallback_a or _is_zone(state_a))
+            _check_a = not _is_zone(state_a) and not _fixed_a and ps.last_update_a is not None
+            _check_b = not _is_zone(state_b) and not _fixed_b and ps.last_update_b is not None
             # Only fire when there is at least one trackable (non-zone) side
             # AND every trackable side is stale. A zone entity never updates,
             # so not having last_update does not count as staleness.

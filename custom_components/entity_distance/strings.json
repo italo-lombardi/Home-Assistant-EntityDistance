@@ -67,7 +67,7 @@
       "zone_thresholds_not_ascending": "Zone thresholds must increase in order: Very Near < Near < Medium < Far."
     },
     "abort": {
-      "already_configured": "This entity pair is already configured.",
+      "already_configured": "This combination of entities is already configured.",
       "already_in_progress": "A setup is already in progress for this integration. Close and reopen the dialog to start again."
     }
   },
@@ -272,6 +272,9 @@
     "button": {
       "refresh": {
         "name": "Refresh Location"
+      },
+      "reset_proximity_duration": {
+        "name": "Reset Proximity Duration"
       }
     }
   },

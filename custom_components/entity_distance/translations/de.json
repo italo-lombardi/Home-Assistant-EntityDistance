@@ -170,18 +170,6 @@
       "eta": {
         "name": "ETA"
       },
-      "gps_accuracy_a": {
-        "name": "GPS-Genauigkeit (A)"
-      },
-      "gps_accuracy_b": {
-        "name": "GPS-Genauigkeit (B)"
-      },
-      "last_update_a": {
-        "name": "Letzte Aktualisierung (A)"
-      },
-      "last_update_b": {
-        "name": "Letzte Aktualisierung (B)"
-      },
       "bucket_level": {
         "name": "Näherungszone Nummer"
       },
@@ -202,18 +190,6 @@
       },
       "today_zone_time_very_far": {
         "name": "Heutige Zeit Sehr weit"
-      },
-      "update_count_a": {
-        "name": "Aktualisierungszähler letzte 30 Min (A)"
-      },
-      "update_count_b": {
-        "name": "Aktualisierungszähler letzte 30 Min (B)"
-      },
-      "entity_state_a": {
-        "name": "Status (A)"
-      },
-      "entity_state_b": {
-        "name": "Status (B)"
       },
       "today_unaccounted_time": {
         "name": "Nicht erfasste Zeit heute"

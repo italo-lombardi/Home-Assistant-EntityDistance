@@ -170,18 +170,6 @@
       "eta": {
         "name": "ETA"
       },
-      "gps_accuracy_a": {
-        "name": "GPS-nøjagtighed (A)"
-      },
-      "gps_accuracy_b": {
-        "name": "GPS-nøjagtighed (B)"
-      },
-      "last_update_a": {
-        "name": "Seneste opdatering (A)"
-      },
-      "last_update_b": {
-        "name": "Seneste opdatering (B)"
-      },
       "bucket_level": {
         "name": "Nærhedszone nummer"
       },
@@ -202,18 +190,6 @@
       },
       "today_zone_time_very_far": {
         "name": "Meget fjern tid i dag"
-      },
-      "update_count_a": {
-        "name": "Update Count Last 30 min (A)"
-      },
-      "update_count_b": {
-        "name": "Update Count Last 30 min (B)"
-      },
-      "entity_state_a": {
-        "name": "Tilstand (A)"
-      },
-      "entity_state_b": {
-        "name": "Tilstand (B)"
       },
       "today_unaccounted_time": {
         "name": "Uberedsret tid i dag"

@@ -48,3 +48,23 @@ def test_reliability_and_filter_help_text_matches_behaviour():
         assert "signal loss" in desc["max_accuracy_m"]
         assert "unavailable" in desc["grace_window_s"]
         assert "unknown" not in desc["grace_window_s"]
+
+
+def _code_translation_keys() -> list[re.Pattern[str]]:
+    """Regexes for every translation_key the python platforms assign (f-strings included)."""
+    src = "".join(p.read_text(encoding="utf-8") for p in COMPONENT.glob("*.py"))
+    keys = re.findall(r'translation_key = f?"([^"]+)"', src)
+    return [re.compile("^" + re.sub(r"\{\w+\}", r"\\w+", k) + "$") for k in keys]
+
+
+@pytest.mark.parametrize("filename", ["strings.json", "icons.json"])
+def test_no_dead_entity_keys(filename):
+    """Entity keys without a matching translation_key in code are never used by HA."""
+    patterns = _code_translation_keys()
+    dead = [
+        f"{platform}.{key}"
+        for platform, keys in _load(COMPONENT / filename)["entity"].items()
+        for key in keys
+        if not any(p.match(key) for p in patterns)
+    ]
+    assert not dead

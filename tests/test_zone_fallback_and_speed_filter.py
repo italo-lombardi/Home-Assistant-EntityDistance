@@ -428,6 +428,33 @@ class TestSpeedFilterSparseFixBaseline:
         result = self._calc(coord, ps, t0 + timedelta(seconds=600), 11_000.0, {"person.bob"})
         assert result.data_valid is True
 
+    def test_still_pair_with_both_devices_reporting_keeps_filter_armed(self):
+        """Both devices keep reporting a still pair for an hour: a bogus 30 km jump is
+        judged against the recent confirmation, not 1 h of stillness (30 km/h)."""
+        coord, ps, t0 = self._seeded()
+        for minute in range(1, 61):
+            t = t0 + timedelta(minutes=minute)
+            ps.last_update_a = ps.last_update_b = t  # both arrivals, sub-noise jitter
+            assert self._calc(coord, ps, t, 1002.0, {"person.alice", "person.bob"}).data_valid
+        t = t0 + timedelta(minutes=60, seconds=30)
+        ps.last_update_a = t
+        result = self._calc(coord, ps, t, 31_000.0, {"person.alice"})
+        assert result.data_valid is False
+        assert result.last_error == "speed_filter"
+
+    def test_silent_device_keeps_baseline_old_despite_other_device_reporting(self):
+        """A silent (last_update old) while B reports within noise: baseline stays at the
+        silence start, so A's far fix after 10 min (60 km/h) is accepted."""
+        coord, ps, t0 = self._seeded()
+        ps.last_update_a = t0
+        for offset in (120, 300, 590):
+            t = t0 + timedelta(seconds=offset)
+            ps.last_update_b = t
+            assert self._calc(coord, ps, t, 1003.0, {"person.bob"}).data_valid
+        t = t0 + timedelta(seconds=600)
+        ps.last_update_a = t
+        assert self._calc(coord, ps, t, 11_000.0, {"person.alice"}).data_valid
+
     def test_real_teleport_after_ticks_is_still_rejected(self):
         coord, ps, t0 = self._seeded()
         assert self._calc(coord, ps, t0 + timedelta(seconds=570), 1000.0, set()).data_valid

@@ -1009,6 +1009,13 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         ):
             ps.speed_base_distance_m = dist_m
             ps.speed_base_time = now
+        elif ps.last_update_a is not None and ps.last_update_b is not None:
+            # Still within noise: the distance is confirmed unchanged as of the OLDER of
+            # the two devices' last arrivals. A silent device keeps that stamp old (sparse
+            # fix case stays measurable over the full gap); two devices that keep reporting
+            # a still pair keep the baseline fresh, so a later bogus jump is judged against
+            # minutes, not hours of stillness.
+            ps.speed_base_time = max(ps.speed_base_time, min(ps.last_update_a, ps.last_update_b))
         # F1: advance the direction/speed baseline ONLY on a real fix (or hold expiry),
         # never on a fix-less timer tick — so the next fix's delta spans the true
         # inter-fix interval, not the seconds since the last timer tick.

@@ -40,19 +40,19 @@
           "grace_window_s": "Fenêtre de grâce d'affichage (s)",
           "max_speed_kmh": "Vitesse implicite max. (km/h, 0 = désactivé)",
           "require_reliable": "Déclencher uniquement lorsque les données sont fiables",
-          "min_updates_reliable": "Mises à jour min. pour données fiables",
+          "min_updates_reliable": "Mises à jour requises pour la fiabilité",
           "resync_silence_s": "Silence GPS avant gel (s)",
           "resync_hold_s": "Durée de gel de proximité (s)",
           "altitude_aligned_threshold_m": "Seuil de même altitude (m)",
           "max_vertical_accuracy_m": "Erreur GPS verticale max. (m, 0 = désactivé)"
         },
         "data_description": {
-          "max_accuracy_m": "Rejeter les mises à jour de localisation où l'erreur GPS est supérieure à cette valeur. Les téléphones en mouvement rapportent généralement une précision de 100–250 m, donc 300 m est une valeur par défaut sûre. Un téléphone affichant « précision 350 m » serait ignoré. Mettre à 0 pour désactiver. Plage : 0–1000 m.",
+          "max_accuracy_m": "Une position dont l'erreur GPS dépasse cette valeur est traitée comme une perte de signal : le binôme est marqué invalide et sa session de proximité se ferme jusqu'à l'arrivée d'une bonne position. Les téléphones en mouvement rapportent généralement une précision de 100–250 m, donc 300 m est une valeur par défaut sûre. Un téléphone affichant « précision 350 m » serait rejeté. Mettre à 0 pour désactiver. Plage : 0–1000 m.",
           "debounce_s": "Lorsqu'une mise à jour de localisation arrive, combien de temps attendre avant de recalculer. Utile quand les téléphones envoient plusieurs relevés GPS bruyants à la suite — l'intégration attend qu'ils se stabilisent. 0 = réagir instantanément (par défaut). Augmenter à 5–15 s en cas de basculements on/off intempestifs. Plage : 0–60 s.",
-          "grace_window_s": "Quand un binôme perd brièvement le signal GPS (coupure, tunnel, téléphone inactif), les capteurs conservent la dernière valeur connue pendant cette durée avant de signaler inconnu. Évite les clignotements intermittents. Défaut : 900 s (15 min). Plage : 60–3600 s.",
+          "grace_window_s": "Quand un binôme perd brièvement le signal GPS (coupure, tunnel, téléphone inactif), les capteurs conservent la dernière valeur connue pendant cette durée avant de passer à indisponible. Évite les clignotements intermittents. Défaut : 900 s (15 min). Plage : 60–3600 s.",
           "max_speed_kmh": "Garde contre les téléportations. Rejette un relevé GPS si la vitesse de déplacement implicite — après soustraction de la précision GPS combinée des deux appareils — dépasse cette valeur. Défaut : 1000 km/h — bloque les téléportations impossibles tout en autorisant les avions. Mettre à 0 pour désactiver. Plage : 0–2000 km/h.",
-          "require_reliable": "Le capteur 'En proximité' ne s'active que lorsque les données sont considérées fiables.",
-          "min_updates_reliable": "Nombre de mises à jour consécutives nécessaires avant que la localisation soit considérée fiable. Plage : 1–20.",
+          "require_reliable": "Lorsque cette option est activée, le capteur « En proximité » ne passe à ON que lorsque les deux entités ont envoyé assez de mises à jour dans la fenêtre fixe actuelle de 30 minutes. Toute mise à jour d'état ou d'attribut compte : cela vérifie que les appareils remontent activement des données, pas que leurs positions concordent. Remarque : si les mises à jour sont peu fréquentes (p. ex. toutes les 3 min), cela peut ajouter plusieurs minutes de délai.",
+          "min_updates_reliable": "Nombre minimal de mises à jour que chaque entité suivie doit envoyer dans la fenêtre fixe actuelle de 30 minutes pour que les données soient considérées comme fiables. Toute mise à jour d'état ou d'attribut compte (par exemple un changement du niveau de batterie), pas seulement une nouvelle position. Le compte repart de zéro à la fin de la fenêtre. S'applique uniquement lorsque « Déclencher uniquement lorsque les données sont fiables » est activé. Plage : 1–20.",
           "resync_silence_s": "Si toutes les entités suivies cessent d'envoyer des mises à jour GPS pendant cette durée, l'état de proximité est gelé pour éviter de faux changements en attendant le retour du signal. Défaut : 600 s (10 min). Plage : 60–3600 s.",
           "resync_hold_s": "Durée pendant laquelle l'état de proximité reste gelé après détection du silence GPS. Mettre à 0 pour désactiver le gel (la détection du silence continue pour la comptabilité du temps). Défaut : 60 s. Plage : 0–300 s.",
           "altitude_aligned_threshold_m": "Différence d'altitude maximale (en mètres) pour que le capteur binaire « Même altitude » s'active. 0 = altitude strictement identique uniquement. Par défaut : 5 m. Plage : 0-100 m.",
@@ -102,19 +102,19 @@
           "grace_window_s": "Fenêtre de grâce d'affichage (s)",
           "max_speed_kmh": "Vitesse implicite max. (km/h, 0 = désactivé)",
           "require_reliable": "Déclencher uniquement lorsque les données sont fiables",
-          "min_updates_reliable": "Mises à jour min. pour données fiables",
+          "min_updates_reliable": "Mises à jour requises pour la fiabilité",
           "resync_silence_s": "Silence GPS avant gel (s)",
           "resync_hold_s": "Durée de gel de proximité (s)",
           "altitude_aligned_threshold_m": "Seuil de même altitude (m)",
           "max_vertical_accuracy_m": "Erreur GPS verticale max. (m, 0 = désactivé)"
         },
         "data_description": {
-          "max_accuracy_m": "Rejeter les mises à jour de localisation où l'erreur GPS est supérieure à cette valeur. Les téléphones en mouvement rapportent généralement une précision de 100–250 m, donc 300 m est une valeur par défaut sûre. Un téléphone affichant « précision 350 m » serait ignoré. Mettre à 0 pour désactiver. Plage : 0–1000 m.",
+          "max_accuracy_m": "Une position dont l'erreur GPS dépasse cette valeur est traitée comme une perte de signal : le binôme est marqué invalide et sa session de proximité se ferme jusqu'à l'arrivée d'une bonne position. Les téléphones en mouvement rapportent généralement une précision de 100–250 m, donc 300 m est une valeur par défaut sûre. Un téléphone affichant « précision 350 m » serait rejeté. Mettre à 0 pour désactiver. Plage : 0–1000 m.",
           "debounce_s": "Lorsqu'une mise à jour de localisation arrive, combien de temps attendre avant de recalculer. Utile quand les téléphones envoient plusieurs relevés GPS bruyants à la suite — l'intégration attend qu'ils se stabilisent. 0 = réagir instantanément (par défaut). Augmenter à 5–15 s en cas de basculements on/off intempestifs. Plage : 0–60 s.",
-          "grace_window_s": "Quand un binôme perd brièvement le signal GPS (coupure, tunnel, téléphone inactif), les capteurs conservent la dernière valeur connue pendant cette durée avant de signaler inconnu. Évite les clignotements intermittents. Défaut : 900 s (15 min). Plage : 60–3600 s.",
+          "grace_window_s": "Quand un binôme perd brièvement le signal GPS (coupure, tunnel, téléphone inactif), les capteurs conservent la dernière valeur connue pendant cette durée avant de passer à indisponible. Évite les clignotements intermittents. Défaut : 900 s (15 min). Plage : 60–3600 s.",
           "max_speed_kmh": "Garde contre les téléportations. Rejette un relevé GPS si la vitesse de déplacement implicite — après soustraction de la précision GPS combinée des deux appareils — dépasse cette valeur. Défaut : 1000 km/h — bloque les téléportations impossibles tout en autorisant les avions. Mettre à 0 pour désactiver. Plage : 0–2000 km/h.",
-          "require_reliable": "Le capteur 'En proximité' ne s'active que lorsque les données sont considérées fiables.",
-          "min_updates_reliable": "Combien de mises à jour consécutives sont nécessaires avant de considérer la localisation fiable. Plage : 1–20.",
+          "require_reliable": "Lorsque cette option est activée, le capteur « En proximité » ne passe à ON que lorsque les deux entités ont envoyé assez de mises à jour dans la fenêtre fixe actuelle de 30 minutes. Toute mise à jour d'état ou d'attribut compte : cela vérifie que les appareils remontent activement des données, pas que leurs positions concordent. Remarque : si les mises à jour sont peu fréquentes (p. ex. toutes les 3 min), cela peut ajouter plusieurs minutes de délai.",
+          "min_updates_reliable": "Nombre minimal de mises à jour que chaque entité suivie doit envoyer dans la fenêtre fixe actuelle de 30 minutes pour que les données soient considérées comme fiables. Toute mise à jour d'état ou d'attribut compte (par exemple un changement du niveau de batterie), pas seulement une nouvelle position. Le compte repart de zéro à la fin de la fenêtre. S'applique uniquement lorsque « Déclencher uniquement lorsque les données sont fiables » est activé. Plage : 1–20.",
           "resync_silence_s": "Si toutes les entités suivies cessent d'envoyer des mises à jour GPS pendant cette durée, l'état de proximité est gelé pour éviter de faux changements en attendant le retour du signal. Défaut : 600 s (10 min). Plage : 60–3600 s.",
           "resync_hold_s": "Durée pendant laquelle l'état de proximité reste gelé après détection du silence GPS. Mettre à 0 pour désactiver le gel (la détection du silence continue pour la comptabilité du temps). Défaut : 60 s. Plage : 0–300 s.",
           "altitude_aligned_threshold_m": "Différence d'altitude maximale (en mètres) pour que le capteur binaire « Même altitude » s'active. 0 = altitude strictement identique uniquement. Par défaut : 5 m. Plage : 0-100 m.",
@@ -170,18 +170,6 @@
       "eta": {
         "name": "ETA"
       },
-      "gps_accuracy_a": {
-        "name": "Précision GPS (A)"
-      },
-      "gps_accuracy_b": {
-        "name": "Précision GPS (B)"
-      },
-      "last_update_a": {
-        "name": "Dernière mise à jour (A)"
-      },
-      "last_update_b": {
-        "name": "Dernière mise à jour (B)"
-      },
       "bucket_level": {
         "name": "Numéro de zone de proximité"
       },
@@ -202,18 +190,6 @@
       },
       "today_zone_time_very_far": {
         "name": "Temps très loin aujourd'hui"
-      },
-      "update_count_a": {
-        "name": "Compteur de mises à jour 30 min (A)"
-      },
-      "update_count_b": {
-        "name": "Compteur de mises à jour 30 min (B)"
-      },
-      "entity_state_a": {
-        "name": "État (A)"
-      },
-      "entity_state_b": {
-        "name": "État (B)"
       },
       "today_unaccounted_time": {
         "name": "Temps non comptabilisé aujourd'hui"

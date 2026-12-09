@@ -40,19 +40,19 @@
           "grace_window_s": "Ventana de gracia de visualización (s)",
           "max_speed_kmh": "Velocidad implícita máx. (km/h, 0 = desactivado)",
           "require_reliable": "Requerir datos fiables para eventos de proximidad",
-          "min_updates_reliable": "Actualizaciones mínimas para datos fiables",
+          "min_updates_reliable": "Actualizaciones necesarias para la fiabilidad",
           "resync_silence_s": "Silencio GPS antes de congelar (s)",
           "resync_hold_s": "Duración de congelación de proximidad (s)",
           "altitude_aligned_threshold_m": "Umbral de misma altitud (m)",
           "max_vertical_accuracy_m": "Error GPS vertical máx. (m, 0 = desactivado)"
         },
         "data_description": {
-          "max_accuracy_m": "Ignorar actualizaciones de ubicación donde el error GPS sea mayor que este valor. Los teléfonos en movimiento suelen reportar una precisión de 100–250 m, por lo que 300 m es un valor predeterminado seguro. Un teléfono con \"precisión de 350 m\" sería omitido. Establezca 0 para desactivar. Rango: 0–1000 m.",
+          "max_accuracy_m": "Una posición con un error de GPS mayor que este valor se trata como una pérdida de señal: el par se marca como no válido y su sesión de proximidad se cierra hasta que llegue una buena posición. Los teléfonos en movimiento suelen informar de una precisión de 100–250 m, por lo que 300 m es un valor predeterminado seguro. Un teléfono con «precisión de 350 m» sería rechazado. Establezca 0 para desactivar. Rango: 0–1000 m.",
           "debounce_s": "Cuando llega una actualización de ubicación, cuánto esperar antes de recalcular. Útil cuando los teléfonos envían varias lecturas GPS ruidosas seguidas — la integración espera a que se estabilicen. 0 = reaccionar al instante (predeterminado). Aumenta a 5–15 s si ves cambios on/off bruscos. Rango: 0–60 s.",
-          "grace_window_s": "Cuando un par pierde brevemente la señal GPS (fallo puntual, túnel, teléfono inactivo), los sensores mantienen el último valor conocido durante este tiempo antes de reportar desconocido. Evita parpadeos intermitentes. Predeterminado: 900 s (15 min). Rango: 60–3600 s.",
+          "grace_window_s": "Cuando un par pierde brevemente la señal GPS (corte, túnel, teléfono inactivo), los sensores siguen mostrando el último valor conocido durante este tiempo antes de informar de no disponible. Evita parpadeos intermitentes. Predeterminado: 900 s (15 min). Rango: 60–3600 s.",
           "max_speed_kmh": "Guardia contra teletransporte. Rechaza una medición GPS si la velocidad de movimiento implícita — tras restar la precisión GPS combinada de ambos dispositivos — supera este valor. Predeterminado: 1000 km/h — bloquea teletransportes imposibles pero permite aviones. Establezca 0 para desactivar. Rango: 0–2000 km/h.",
-          "require_reliable": "Solo disparar evento proximity_enter cuando los datos se consideren fiables.",
-          "min_updates_reliable": "Número mínimo de actualizaciones de ubicación en la ventana antes de que los datos se consideren fiables. Rango: 1–20.",
+          "require_reliable": "Cuando está activado, el sensor «En proximidad» solo se enciende (ON) cuando ambas entidades han enviado suficientes actualizaciones dentro de la ventana fija actual de 30 minutos. Cuenta cualquier actualización de estado o de atributo, así que esto comprueba que los dispositivos informan activamente, no que sus posiciones coincidan. Nota: si las actualizaciones son poco frecuentes (p. ej., cada 3 min), esto puede añadir varios minutos de retraso.",
+          "min_updates_reliable": "Número mínimo de actualizaciones que cada entidad seguida debe enviar dentro de la ventana fija actual de 30 minutos para que los datos se consideren fiables. Cuenta cualquier actualización de estado o de atributo (por ejemplo, un cambio del nivel de batería), no solo una posición nueva. El recuento se reinicia cuando termina la ventana. Solo se aplica cuando «Requerir datos fiables para eventos de proximidad» está activado. Rango: 1–20.",
           "resync_silence_s": "Si todas las entidades rastreadas dejan de enviar actualizaciones GPS durante este tiempo, el estado de proximidad se congela para evitar cambios falsos mientras se espera que vuelva la señal. Predeterminado: 600 s (10 min). Rango: 60–3600 s.",
           "resync_hold_s": "Cuánto tiempo mantener el estado de proximidad congelado tras detectar silencio GPS. Establezca 0 para desactivar la congelación (la detección de silencio sigue activa para la contabilidad de tiempo). Predeterminado: 60 s. Rango: 0–300 s.",
           "altitude_aligned_threshold_m": "Diferencia máxima de altitud (en metros) para que el sensor binario «Misma altitud» se active. 0 = solo altitud exactamente igual. Predeterminado: 5 m. Intervalo: 0-100 m.",
@@ -102,19 +102,19 @@
           "grace_window_s": "Ventana de gracia de visualización (s)",
           "max_speed_kmh": "Velocidad implícita máx. (km/h, 0 = desactivado)",
           "require_reliable": "Requerir datos fiables para eventos de proximidad",
-          "min_updates_reliable": "Actualizaciones mínimas para datos fiables",
+          "min_updates_reliable": "Actualizaciones necesarias para la fiabilidad",
           "resync_silence_s": "Silencio GPS antes de congelar (s)",
           "resync_hold_s": "Duración de congelación de proximidad (s)",
           "altitude_aligned_threshold_m": "Umbral de misma altitud (m)",
           "max_vertical_accuracy_m": "Error GPS vertical máx. (m, 0 = desactivado)"
         },
         "data_description": {
-          "max_accuracy_m": "Ignorar actualizaciones de ubicación donde el error GPS sea mayor que este valor. Los teléfonos en movimiento suelen reportar una precisión de 100–250 m, por lo que 300 m es un valor predeterminado seguro. Un teléfono con \"precisión de 350 m\" sería omitido. Establezca 0 para desactivar. Rango: 0–1000 m.",
+          "max_accuracy_m": "Una posición con un error de GPS mayor que este valor se trata como una pérdida de señal: el par se marca como no válido y su sesión de proximidad se cierra hasta que llegue una buena posición. Los teléfonos en movimiento suelen informar de una precisión de 100–250 m, por lo que 300 m es un valor predeterminado seguro. Un teléfono con «precisión de 350 m» sería rechazado. Establezca 0 para desactivar. Rango: 0–1000 m.",
           "debounce_s": "Cuando llega una actualización de ubicación, cuánto esperar antes de recalcular. Útil cuando los teléfonos envían varias lecturas GPS ruidosas seguidas — la integración espera a que se estabilicen. 0 = reaccionar al instante (predeterminado). Aumenta a 5–15 s si ves cambios on/off bruscos. Rango: 0–60 s.",
-          "grace_window_s": "Cuando un par pierde brevemente la señal GPS (fallo puntual, túnel, teléfono inactivo), los sensores mantienen el último valor conocido durante este tiempo antes de reportar desconocido. Evita parpadeos intermitentes. Predeterminado: 900 s (15 min). Rango: 60–3600 s.",
+          "grace_window_s": "Cuando un par pierde brevemente la señal GPS (corte, túnel, teléfono inactivo), los sensores siguen mostrando el último valor conocido durante este tiempo antes de informar de no disponible. Evita parpadeos intermitentes. Predeterminado: 900 s (15 min). Rango: 60–3600 s.",
           "max_speed_kmh": "Guardia contra teletransporte. Rechaza una medición GPS si la velocidad de movimiento implícita — tras restar la precisión GPS combinada de ambos dispositivos — supera este valor. Predeterminado: 1000 km/h — bloquea teletransportes imposibles pero permite aviones. Establezca 0 para desactivar. Rango: 0–2000 km/h.",
-          "require_reliable": "Cuando está activo, un evento de proximidad solo se activa tras actualizaciones consistentes.",
-          "min_updates_reliable": "Cuántas actualizaciones consecutivas se necesitan antes de considerar la ubicación fiable. Rango: 1–20.",
+          "require_reliable": "Cuando está activado, el sensor «En proximidad» solo se enciende (ON) cuando ambas entidades han enviado suficientes actualizaciones dentro de la ventana fija actual de 30 minutos. Cuenta cualquier actualización de estado o de atributo, así que esto comprueba que los dispositivos informan activamente, no que sus posiciones coincidan. Nota: si las actualizaciones son poco frecuentes (p. ej., cada 3 min), esto puede añadir varios minutos de retraso.",
+          "min_updates_reliable": "Número mínimo de actualizaciones que cada entidad seguida debe enviar dentro de la ventana fija actual de 30 minutos para que los datos se consideren fiables. Cuenta cualquier actualización de estado o de atributo (por ejemplo, un cambio del nivel de batería), no solo una posición nueva. El recuento se reinicia cuando termina la ventana. Solo se aplica cuando «Requerir datos fiables para eventos de proximidad» está activado. Rango: 1–20.",
           "resync_silence_s": "Si todas las entidades rastreadas dejan de enviar actualizaciones GPS durante este tiempo, el estado de proximidad se congela para evitar cambios falsos mientras se espera que vuelva la señal. Predeterminado: 600 s (10 min). Rango: 60–3600 s.",
           "resync_hold_s": "Cuánto tiempo mantener el estado de proximidad congelado tras detectar silencio GPS. Establezca 0 para desactivar la congelación (la detección de silencio sigue activa para la contabilidad de tiempo). Predeterminado: 60 s. Rango: 0–300 s.",
           "altitude_aligned_threshold_m": "Diferencia máxima de altitud (en metros) para que el sensor binario «Misma altitud» se active. 0 = solo altitud exactamente igual. Predeterminado: 5 m. Intervalo: 0-100 m.",
@@ -145,10 +145,10 @@
         "name": "Duración de proximidad"
       },
       "proximity_tracking_started": {
-        "name": "Proximity Tracking Started"
+        "name": "Seguimiento de proximidad iniciado"
       },
       "proximity_rate": {
-        "name": "Proximity Rate"
+        "name": "Tasa de proximidad"
       },
       "last_seen_together": {
         "name": "Visto juntos por última vez"
@@ -170,18 +170,6 @@
       "eta": {
         "name": "ETA"
       },
-      "gps_accuracy_a": {
-        "name": "Precisión GPS (A)"
-      },
-      "gps_accuracy_b": {
-        "name": "Precisión GPS (B)"
-      },
-      "last_update_a": {
-        "name": "Última actualización (A)"
-      },
-      "last_update_b": {
-        "name": "Última actualización (B)"
-      },
       "bucket_level": {
         "name": "Número de zona de proximidad"
       },
@@ -202,18 +190,6 @@
       },
       "today_zone_time_very_far": {
         "name": "Tiempo muy lejos hoy"
-      },
-      "update_count_a": {
-        "name": "Update Count Last 30 min (A)"
-      },
-      "update_count_b": {
-        "name": "Update Count Last 30 min (B)"
-      },
-      "entity_state_a": {
-        "name": "Estado (A)"
-      },
-      "entity_state_b": {
-        "name": "Estado (B)"
       },
       "today_unaccounted_time": {
         "name": "Tiempo no contabilizado hoy"

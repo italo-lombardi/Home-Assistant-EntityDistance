@@ -34,6 +34,8 @@
 
 #### Availability, restart and counters
 
+- Last Update survives a restart: a device that has not reported since the restart shows its last pre-restart time instead of `unknown` (for example a car that only reports at drive end).
+- A zone side's Update Count no longer jumps by ~40 at boot: attribute-only writes to a zone (HA re-adds every tracker to `zone.home` one by one) are not counted; only occupancy changes are.
 - After a restart, values older than the grace window are no longer shown as current: the store keeps when each pair's values were last valid, so repeated restarts cannot extend them. Counters are still restored, and older stores load as before.
 - Last Seen Together `apart_duration_s` now reports the real time apart once grace expires instead of staying at 0.0.
 - Today Proximity Time and the Today Zone Time sensors reset at midnight even while the pair is unavailable, no longer over-count by one tick when proximity starts, and no longer lose time after a resync hold.
@@ -60,7 +62,7 @@
 
 - README, info.md, AUTOMATION_EXAMPLES.md and SECURITY.md brought in line with the code (direction, Approach Speed, ETA cap, reliability, filters, signal-loss sensors, entity counts, card options, supported versions).
 - Distance, altitude and speed thresholds apply to the sensor's display unit (US customary shows ft/mi/mph); examples show how to compare in metres.
-- Update Count and Last Update count any state or attribute update (for example battery); `person.*` sensors follow only the person entity; *Wait before reacting* only merges bursts.
+- Update Count and Last Update count any state or attribute update (for example battery), except a zone's Update Count, which counts only occupancy changes; `person.*` sensors follow only the person entity; *Wait before reacting* only merges bursts.
 - GPS Speed / Heading show `0` when the tracker reports zero and are `unknown` only when not reported; a zone side's GPS Accuracy is `unknown`.
 - HA downtime after a restart is credited to the current zone bucket; Android ellipsoid altitude can differ from iOS by tens of metres, so Same Altitude between them may be wrong.
 - Cards: tapping a node opens more-info, card text is English-only, and a second entry for the same pair gets `_2` ids the cards cannot discover.

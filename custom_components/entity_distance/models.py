@@ -187,6 +187,12 @@ class PairState:
     accuracy_b: float | None = None
     last_update_a: datetime | None = None
     last_update_b: datetime | None = None
+    # Last Update restored from the store, shown only until the first live arrival.
+    # Display-only: last_update_* stays None until a post-restart arrival because the
+    # speed and resync logic read it as "reported since restart". Device trackers are
+    # re-stamped at boot, so their own last_updated cannot be used instead.
+    restored_update_a: datetime | None = None
+    restored_update_b: datetime | None = None
     # Hidden resync re-arm clocks: stamped at hold expiry so the hold does not re-arm
     # immediately. Staleness = now - max(last_update, resync_ref). Kept apart from
     # last_update_* so the Last Update sensor never shows a synthetic arrival. Transient.

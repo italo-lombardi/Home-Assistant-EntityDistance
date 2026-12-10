@@ -350,6 +350,20 @@ def _iso(dt: datetime | None) -> str | None:
     return dt.isoformat() if dt else None
 
 
+def _parse_aware(raw: object) -> datetime | None:
+    """Parse a stored timestamp; None (never raise) when malformed, out of range or naive.
+
+    Used for display-only restores, so a corrupt stamp must not reach the per-pair
+    except in _async_load_state (which resets the whole pair) nor a timestamp sensor
+    (which rejects naive datetimes).
+    """
+    try:
+        parsed = dt_util.parse_datetime(str(raw))
+    except ValueError:
+        return None
+    return parsed if parsed is not None and parsed.tzinfo is not None else None
+
+
 def calc_bucket(distance_m: float, thresholds: dict[str, float]) -> str:
     for bucket, threshold in thresholds.items():
         if distance_m <= threshold:
@@ -562,6 +576,16 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # without ever producing a valid distance. Filter at the bump site.
         new_state_str = new_state.state if new_state else None
         is_valid_arrival = new_state_str not in (None, STATE_UNAVAILABLE, STATE_UNKNOWN)
+        # A zone is a fixed point: attribute-only writes (HA re-adds every tracker to
+        # zone.home's device_trackers list one by one at boot, ~40 writes) are not
+        # updates. Only occupancy (state) changes count toward Update Count.
+        if (
+            is_valid_arrival
+            and entity_id.startswith("zone.")
+            and old_state is not None
+            and old_state.state == new_state_str
+        ):
+            is_valid_arrival = False
         # Mark last_update and bump update counter for all pairs involving this
         # entity (O(1) via reverse index). Counters track valid raw arrivals,
         # decoupled from the calc-pair hold/skip logic — so users see
@@ -1564,6 +1588,8 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 # would hide hours of staleness): load skips them once older than grace.
                 # Invalid pair: stale_since is the moment signal was lost.
                 "display_valid_at": _iso(now if ps.data_valid else ps.stale_since),
+                "last_update_a": _iso(ps.last_update_a or ps.restored_update_a),
+                "last_update_b": _iso(ps.last_update_b or ps.restored_update_b),
                 # Persist last-known display values so sensors show them immediately
                 # after restart (inside a grace window) instead of unknown until the
                 # first live tick rebuilds them.
@@ -1694,6 +1720,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     ps.altitude_b_m = float(alt_b_raw) if alt_b_raw is not None else None
                     alt_d_raw = blob.get("altitude_delta_m")
                     ps.altitude_delta_m = float(alt_d_raw) if alt_d_raw is not None else None
+                for side in ("a", "b"):
+                    if lu := blob.get(f"last_update_{side}"):
+                        setattr(ps, f"restored_update_{side}", _parse_aware(lu))
             except Exception:  # noqa: BLE001
                 _LOGGER.warning(
                     "entity_distance: failed to restore persisted state for pair %s, starting fresh",

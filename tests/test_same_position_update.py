@@ -101,16 +101,25 @@ class TestKiaSequence:
         ps = await _kia(1000.0, with_rereport=True, rereport_kind="jitter")
         assert 225 < ps.closing_speed_kmh < 240
 
-    async def test_same_position_only_batch_leaves_verdict_and_baseline(self):
+    async def test_parked_tracker_resending_settles_to_stationary(self):
+        # Review finding: re-sends of the final position must still settle direction (zero
+        # delta), not freeze the last 'approaching' verdict / speed / ETA while it heartbeats.
         coord = _coord(150.0)
-        p0 = _pos(51.6)
-        _arrive(coord, "b", _t("09:06:00"), None, p0)
-        await _recalc(coord, _t("09:06:00"), 700.0, p0)
-        _arrive(coord, "b", _t("09:10:00"), p0, _pos(51.6, acc=11))
-        assert coord._pending_updates == set()
-        before = (coord._pair_states[K].last_fix_time, coord._pair_states[K].direction)
-        ps = await _recalc(coord, _t("09:10:00"), 704.0)
-        assert (ps.last_fix_time, ps.direction) == before
+        p0, p1 = _pos(51.6), _pos(51.65)
+        _arrive(coord, "b", _t("09:00:00"), None, p0)
+        await _recalc(coord, _t("09:00:00"), 5000.0, p0)
+        _arrive(coord, "b", _t("09:05:00"), p0, p1)
+        await _recalc(coord, _t("09:05:00"), 4000.0, p1)
+        ps = await _recalc(coord, _t("09:06:00"), 4000.0, p1)
+        _arrive(coord, "b", _t("09:10:00"), p1, _pos(51.65, acc=11))
+        assert coord._pending_updates == {B}
+        ps = await _recalc(coord, _t("09:10:00"), 4000.0, p1)
+        assert ps.direction == "stationary"
+        assert ps.closing_speed_kmh == 0.0
+        assert ps.eta_minutes is None
+        # and the re-send did not move the position-fix clock
+        assert ps.prev_update_b == _t("09:05:00")
+        assert ps.last_pos_update_b == _t("09:05:00")
 
 
 class TestBatching:

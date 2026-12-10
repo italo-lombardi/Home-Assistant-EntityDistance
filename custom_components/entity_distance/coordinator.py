@@ -434,8 +434,6 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             self._pair_states
         )
 
-        # Entities with a position-fix arrival in the current debounce batch (a same-position
-        # re-send is an update but not a fix, see _same_position).
         self._pending_updates: set[str] = set()
         self._store: Store = Store(hass, 1, f"{DOMAIN}_group_state_{entry.entry_id}")
 
@@ -566,12 +564,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # entity (O(1) via reverse index). Counters track valid raw arrivals,
         # decoupled from the calc-pair hold/skip logic — so users see
         # update_count and last_update move together for valid observations.
-        # A same-position update (identical coordinates) still counts as an update but is
-        # not a position fix: it must not restart the speed clock nor reach _calc_pair as
-        # pending (a tracker re-sending a stale location would divide the later real
-        # displacement by the short time since the re-send).
+        # A same-position update (identical coordinates) is still an update and still
+        # triggers a recalc (~0 delta, so direction settles), but it is not a position
+        # fix for the speed clock: a tracker re-sending a stale location must not make the
+        # later real displacement be divided by the short time since the re-send.
         is_fix = not _same_position(old_state, new_state)
-        first_of_batch = is_fix and entity_id not in self._pending_updates
+        first_of_batch = entity_id not in self._pending_updates
         for k in self._entity_to_pairs.get(entity_id, []):
             ps = self._pair_states[k]
             if entity_id == ps.entity_a_id:
@@ -592,8 +590,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 if is_valid_arrival:
                     ps.updates_b.append(now)
                     count_in_window(ps.updates_b, now, self._updates_window_s)
-        if is_fix:
-            self._pending_updates.add(entity_id)
+        self._pending_updates.add(entity_id)
         self.hass.async_create_task(self._debouncer.async_call())
 
     async def async_recalculate(self) -> None:

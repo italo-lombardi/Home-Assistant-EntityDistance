@@ -89,6 +89,7 @@ class TestSlidingWindow:
         ps = coord._pair_states[pair_key("person.alice", "person.bob")]
         _feed(coord, ps.entity_a_id, [0, 10, 20])
         _feed(coord, ps.entity_a_id, [4000])
+        assert len(ps.updates_a) == 1  # pruned by the append itself, before any read
         assert _count(ps, "a", T0 + timedelta(seconds=4000)) == 1
 
     def test_unavailable_and_unknown_do_not_count(self):

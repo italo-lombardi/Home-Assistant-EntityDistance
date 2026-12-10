@@ -1,12 +1,5 @@
 # Changelog
 
-## [Unreleased]
-
-### Fixed
-
-- Last Update survives a restart: a device that has not reported since the restart shows its last pre-restart time instead of `unknown` (for example a car that only reports at drive end).
-- A zone side's Update Count no longer jumps by ~40 at boot: attribute-only writes to a zone (HA re-adds every tracker to `zone.home` one by one) are not counted; only occupancy changes are.
-
 ## [0.5.0] - 2026-12-09
 
 > **Behaviour changes to check your automations against:** GPS Speed values change (Companion m/s is now converted to km/h; other sources are auto-detected, `unknown` until learned). Pair binary sensors go `unavailable` (not `unknown`) after the grace window. New pairs get English entity ids regardless of HA language (existing entities are untouched). **Requires Home Assistant 2026.8 or newer** (users on 2026.3-2026.7 must update Home Assistant first; this folds in the never-released 0.4.9).
@@ -41,6 +34,8 @@
 
 #### Availability, restart and counters
 
+- Last Update survives a restart: a device that has not reported since the restart shows its last pre-restart time instead of `unknown` (for example a car that only reports at drive end).
+- A zone side's Update Count no longer jumps by ~40 at boot: attribute-only writes to a zone (HA re-adds every tracker to `zone.home` one by one) are not counted; only occupancy changes are.
 - After a restart, values older than the grace window are no longer shown as current: the store keeps when each pair's values were last valid, so repeated restarts cannot extend them. Counters are still restored, and older stores load as before.
 - Last Seen Together `apart_duration_s` now reports the real time apart once grace expires instead of staying at 0.0.
 - Today Proximity Time and the Today Zone Time sensors reset at midnight even while the pair is unavailable, no longer over-count by one tick when proximity starts, and no longer lose time after a resync hold.

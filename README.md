@@ -282,6 +282,8 @@ Reads the `altitude` attribute (metres, WGS-84) directly from each entity's sour
 
 **Elevation Difference** is computed as B−A (positive = B is higher). **Same Altitude** turns ON when `|elevation difference| ≤ threshold` (default 5 m, configurable 0–100 m in Advanced Filters).
 
+> **Android vs iOS altitude.** Android may report an ellipsoid-based altitude (height above the WGS-84 ellipsoid), while iOS and the Home Assistant elevation use height above sea level. The difference (geoid separation) can be tens of metres — about 60 m was seen in Ireland — so **Same Altitude** between an Android and an iOS device can be wrong. It can also flip when a device's vertical accuracy is 0: that fix is then dropped and an at-home device falls back to the Home Assistant elevation, which may be on the other datum.
+
 > **GPS vertical accuracy caveat.** Vertical GPS accuracy is typically ±10–30 m — 3–5× worse than horizontal. Two people on the same floor can show 5–20 m altitude difference. Use thresholds ≥ 30 m in automations to avoid false triggers. The 2D Vincenty distance calculation is unchanged — altitude is separate data only.
 
 ### GPS Speed, Heading & Vertical Accuracy

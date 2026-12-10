@@ -217,11 +217,19 @@ class TestTwoPhoneBatch:
         assert without.closing_speed_kmh > 20
         assert with_hb.closing_speed_kmh == pytest.approx(without.closing_speed_kmh, rel=0.01)
 
-    async def test_first_update_after_restart_being_same_position_still_seeds_clock(self):
+    async def test_first_update_after_restart_being_same_position_keeps_speed_unknown(self):
+        # A same-position re-send is not a position fix, so it must not seed the silence
+        # clock: B's first REAL fix after a restart keeps the 'first fix' guard (no speed),
+        # instead of dividing the move by the seconds since the re-send (115 km/h).
         coord = _coord(150.0)
-        pb = _pos(51.6)
+        pa, pb = _pos_a(), _pos(51.6)
+        _arrive(coord, "a", _t("09:00:00"), None, pa)
         _arrive(coord, "b", _t("09:00:00"), pb, _pos(51.6, acc=11))
-        assert coord._pair_states[K].last_pos_update_b == _t("09:00:00")
-        # later same-position updates do not advance it
-        _arrive(coord, "b", _t("09:10:00"), pb, _pos(51.6, acc=12))
-        assert coord._pair_states[K].last_pos_update_b == _t("09:00:00")
+        assert coord._pair_states[K].last_pos_update_b is None
+        await _recalc(coord, _t("09:00:00"), 5000.0, pb)
+        pb2 = _pos(51.7)
+        _arrive(coord, "b", _t("09:00:30"), pb, pb2)
+        ps = await _recalc(coord, _t("09:00:30"), 4000.0, pb2)
+        assert ps.direction == "approaching"
+        assert ps.closing_speed_kmh is None
+        assert ps.eta_minutes is None

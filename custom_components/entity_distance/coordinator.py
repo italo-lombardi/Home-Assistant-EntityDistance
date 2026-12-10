@@ -577,7 +577,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             if entity_id == ps.entity_a_id:
                 if first_of_batch:
                     ps.prev_update_a = ps.last_pos_update_a
-                if is_fix or ps.last_pos_update_a is None:
+                if is_fix:
                     ps.last_pos_update_a = now
                 ps.last_update_a = now
                 if is_valid_arrival:
@@ -586,7 +586,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             else:
                 if first_of_batch:
                     ps.prev_update_b = ps.last_pos_update_b
-                if is_fix or ps.last_pos_update_b is None:
+                if is_fix:
                     ps.last_pos_update_b = now
                 ps.last_update_b = now
                 if is_valid_arrival:

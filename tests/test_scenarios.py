@@ -91,6 +91,7 @@ def _make_coord(
     coord._resync_holding = resync_holding
     coord._resync_hold_until = resync_hold_until
     coord._pending_updates = set()
+    coord._pending_fixes = set()
     coord._store = MagicMock()
     coord._store.async_save = AsyncMock()
     return coord

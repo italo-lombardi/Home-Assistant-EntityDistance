@@ -435,6 +435,8 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         )
 
         self._pending_updates: set[str] = set()
+        # Subset with a position fix in the batch (a same-position re-send is not one).
+        self._pending_fixes: set[str] = set()
         self._store: Store = Store(hass, 1, f"{DOMAIN}_group_state_{entry.entry_id}")
 
     @property
@@ -575,7 +577,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             if entity_id == ps.entity_a_id:
                 if first_of_batch:
                     ps.prev_update_a = ps.last_pos_update_a
-                if is_fix:
+                if is_fix or ps.last_pos_update_a is None:
                     ps.last_pos_update_a = now
                 ps.last_update_a = now
                 if is_valid_arrival:
@@ -584,13 +586,15 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             else:
                 if first_of_batch:
                     ps.prev_update_b = ps.last_pos_update_b
-                if is_fix:
+                if is_fix or ps.last_pos_update_b is None:
                     ps.last_pos_update_b = now
                 ps.last_update_b = now
                 if is_valid_arrival:
                     ps.updates_b.append(now)
                     count_in_window(ps.updates_b, now, self._updates_window_s)
         self._pending_updates.add(entity_id)
+        if is_fix:
+            self._pending_fixes.add(entity_id)
         self.hass.async_create_task(self._debouncer.async_call())
 
     async def async_recalculate(self) -> None:
@@ -601,14 +605,16 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             return
         now = dt_util.now()
         pending = set(self._pending_updates)
+        fixes = set(self._pending_fixes)
         self._pending_updates.clear()
+        self._pending_fixes.clear()
 
         pair_states_out: dict[tuple[str, str], PairState] = {}
 
         for k, ps in self._pair_states.items():
             entity_a = ps.entity_a_id
             entity_b = ps.entity_b_id
-            pair_states_out[k] = self._calc_pair(ps, entity_a, entity_b, now, pending)
+            pair_states_out[k] = self._calc_pair(ps, entity_a, entity_b, now, pending, fixes)
 
         self._pair_states = pair_states_out
 
@@ -681,7 +687,11 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         entity_b: str,
         now: datetime,
         pending: set[str],
+        fixes: set[str] | None = None,
     ) -> PairState:
+        # fixes: pending entities with a real position fix (default: all of pending).
+        if fixes is None:
+            fixes = pending
         k = pair_key(entity_a, entity_b)
         state_a = self.hass.states.get(entity_a)
         state_b = self.hass.states.get(entity_b)
@@ -858,7 +868,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 (ps.prev_update_a, entity_a, is_zone_a),
                 (ps.prev_update_b, entity_b, is_zone_b),
             )
-            if pu is not None and e in pending and not z
+            if pu is not None and e in fixes and not z
         ]
         # K12: the baseline is the last point the pair distance MOVED beyond the noise budget
         # (speed_base_*), not the previous calc. prev_calc_time is re-stamped by every
@@ -958,7 +968,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # OTHER device already seeded the baseline: its silence is unknown, so the
             # displacement cannot be turned into a speed. Direction stays; speed/ETA unknown.
             _speed_unknown = any(
-                e in pending and not z and pu is None and other is not None and not zo
+                e in fixes and not z and pu is None and other is not None and not zo
                 for pu, e, z, other, zo in (
                     (ps.prev_update_a, entity_a, is_zone_a, ps.last_update_b, is_zone_b),
                     (ps.prev_update_b, entity_b, is_zone_b, ps.last_update_a, is_zone_a),
@@ -1112,7 +1122,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         elif (
             _arrivals := [
                 lu
-                for lu, st in ((ps.last_update_a, state_a), (ps.last_update_b, state_b))
+                for lu, st in ((ps.last_pos_update_a, state_a), (ps.last_pos_update_b, state_b))
                 if not _is_zone(st)
             ]
         ) and None not in _arrivals:

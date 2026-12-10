@@ -20,6 +20,7 @@ def _coord(entities=None, min_updates=5):
     coord._debouncer = MagicMock()
     coord._debouncer.async_call = MagicMock(return_value=None)
     coord._pending_updates = set()
+    coord._pending_fixes = set()
     coord.hass.async_create_task = MagicMock()
     coord._entity_to_pairs = {}
     for k in coord._pair_states:

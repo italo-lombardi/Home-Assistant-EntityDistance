@@ -31,6 +31,7 @@ def _coord(max_speed_kmh):
     coord = _make_coord_coordinator(entities=[A, B], max_speed_kmh=max_speed_kmh)
     coord._debouncer = MagicMock()
     coord._pending_updates = set()
+    coord._pending_fixes = set()
     coord._entity_to_pairs = {A: [K], B: [K]}
     coord._unloaded = False
     coord.hass.is_stopping = False
@@ -188,3 +189,39 @@ class TestSamePositionDefinition:
     def test_no_old_or_new_state_is_a_real_fix(self):
         assert not _same_position(None, _st())
         assert not _same_position(_st(), None)
+
+
+def _pos_a(acc=10):
+    return State(A, "home", {"latitude": 51.5, "longitude": -0.1, "gps_accuracy": acc})
+
+
+class TestTwoPhoneBatch:
+    async def _drive(self, with_a_heartbeat):
+        """A parks (real fix 06:00, then only same-position heartbeats); B moves 250 m per 30 s."""
+        coord = _coord(150.0)
+        pa, pb0, pb1, pb2 = _pos_a(), _pos(51.60), _pos(51.61), _pos(51.62)
+        _arrive(coord, "a", _t("06:00:00"), None, pa)
+        _arrive(coord, "b", _t("06:00:00"), None, pb0)
+        await _recalc(coord, _t("06:00:00"), 5000.0, pb0)
+        _arrive(coord, "b", _t("08:59:30"), pb0, pb1)
+        await _recalc(coord, _t("08:59:30"), 4750.0, pb1)
+        if with_a_heartbeat:
+            _arrive(coord, "a", _t("09:00:00"), pa, _pos_a(acc=11))
+        _arrive(coord, "b", _t("09:00:00"), pb1, pb2)
+        return await _recalc(coord, _t("09:00:00"), 4500.0, pb2)
+
+    async def test_parked_phones_heartbeat_does_not_stretch_other_phones_speed(self):
+        # Review finding: A's hours-old position fix must not become B's speed interval.
+        with_hb = await self._drive(True)
+        without = await self._drive(False)
+        assert without.closing_speed_kmh > 20
+        assert with_hb.closing_speed_kmh == pytest.approx(without.closing_speed_kmh, rel=0.01)
+
+    async def test_first_update_after_restart_being_same_position_still_seeds_clock(self):
+        coord = _coord(150.0)
+        pb = _pos(51.6)
+        _arrive(coord, "b", _t("09:00:00"), pb, _pos(51.6, acc=11))
+        assert coord._pair_states[K].last_pos_update_b == _t("09:00:00")
+        # later same-position updates do not advance it
+        _arrive(coord, "b", _t("09:10:00"), pb, _pos(51.6, acc=12))
+        assert coord._pair_states[K].last_pos_update_b == _t("09:00:00")

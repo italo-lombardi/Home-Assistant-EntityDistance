@@ -1069,11 +1069,11 @@ class TestStateChangedUpdateWindowTracking:
             "person.bob": [pair_key("person.alice", "person.bob")],
         }
         coordinator._pending_updates = set()
+        coordinator._pending_fixes = set()
         coordinator.hass.async_create_task = MagicMock()
 
         k = pair_key("person.alice", "person.bob")
         ps = coordinator._pair_states[k]
-        ps.update_window_start_a = None
 
         coordinator._async_state_changed(self._make_event("person.alice"))
 
@@ -1091,11 +1091,11 @@ class TestStateChangedUpdateWindowTracking:
             "person.bob": [pair_key("person.alice", "person.bob")],
         }
         coordinator._pending_updates = set()
+        coordinator._pending_fixes = set()
         coordinator.hass.async_create_task = MagicMock()
 
         k = pair_key("person.alice", "person.bob")
         ps = coordinator._pair_states[k]
-        ps.update_window_start_b = None
 
         coordinator._async_state_changed(self._make_event("person.bob"))
 
@@ -1116,6 +1116,7 @@ class TestStateChangedUpdateWindowTracking:
             "person.bob": [pair_key("person.alice", "person.bob")],
         }
         coordinator._pending_updates = set()
+        coordinator._pending_fixes = set()
         coordinator.hass.async_create_task = MagicMock()
 
         k = pair_key("person.alice", "person.bob")
@@ -1144,6 +1145,7 @@ class TestStateChangedUpdateWindowTracking:
             "person.bob": [pair_key("person.alice", "person.bob")],
         }
         coordinator._pending_updates = set()
+        coordinator._pending_fixes = set()
         coordinator.hass.async_create_task = MagicMock()
 
         k = pair_key("person.alice", "person.bob")
@@ -1176,6 +1178,7 @@ class TestStateChangedUpdateWindowTracking:
             "person.bob": [pair_key("person.alice", "person.bob")],
         }
         coordinator._pending_updates = set()
+        coordinator._pending_fixes = set()
         coordinator.hass.async_create_task = MagicMock()
 
         k = pair_key("person.alice", "person.bob")
@@ -1830,6 +1833,7 @@ class TestCoordinatorLifecycle:
         coord._debouncer = MagicMock()
         coord._debouncer.async_call = MagicMock(return_value=None)
         coord._pending_updates = set()
+        coord._pending_fixes = set()
         coord.hass.async_create_task = MagicMock()
 
         event = MagicMock()
@@ -1849,6 +1853,7 @@ class TestCoordinatorLifecycle:
         coord._debouncer = MagicMock()
         coord._debouncer.async_call = MagicMock(return_value=None)
         coord._pending_updates = set()
+        coord._pending_fixes = set()
         coord.hass.async_create_task = MagicMock()
 
         event = MagicMock()
@@ -1872,6 +1877,7 @@ class TestCoordinatorLifecycle:
         coord._debouncer = MagicMock()
         coord._debouncer.async_call = MagicMock(return_value=None)
         coord._pending_updates = set()
+        coord._pending_fixes = set()
         coord.hass.async_create_task = MagicMock()
 
         # Snapshot counts before
@@ -1919,6 +1925,7 @@ class TestCoordinatorAsyncRecalculate:
         ps.distance_m = 500.0
         coord._pair_states = {k: ps}
         coord._pending_updates = {"person.alice"}
+        coord._pending_fixes = {"person.alice"}
         coord._unloaded = False
         coord.hass = MagicMock()
         coord.hass.is_stopping = False
@@ -1955,6 +1962,7 @@ class TestCoordinatorAsyncRecalculate:
         ps.distance_m = None
         coord._pair_states = {k: ps}
         coord._pending_updates = set()
+        coord._pending_fixes = set()
         coord._unloaded = False
         coord.hass = MagicMock()
         coord.hass.is_stopping = False
@@ -1998,6 +2006,7 @@ class TestCoordinatorAsyncUpdateData:
         ps.data_valid = False
         coord._pair_states = {k: ps}
         coord._pending_updates = set()
+        coord._pending_fixes = set()
         coord._bucket_thresholds = {}
         coord._resync_holding = {}
         coord._resync_hold_until = {}

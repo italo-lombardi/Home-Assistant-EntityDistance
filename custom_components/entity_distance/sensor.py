@@ -592,7 +592,10 @@ class LastUpdateSensor(EntityDistanceSensorBase):
     def native_value(self) -> datetime | None:
         if not self.available:
             return None
-        return self._pair.last_update_a if self._which == "a" else self._pair.last_update_b
+        ps = self._pair
+        if self._which == "a":
+            return ps.last_update_a or ps.restored_update_a
+        return ps.last_update_b or ps.restored_update_b
 
 
 class UpdateCountSensor(EntityDistanceSensorBase):

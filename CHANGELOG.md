@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Last Update survives a restart: a device that has not reported since the restart shows its last pre-restart time instead of `unknown` (for example a car that only reports at drive end).
+- A zone side's Update Count no longer jumps by ~40 at boot: attribute-only writes to a zone (HA re-adds every tracker to `zone.home` one by one) are not counted; only occupancy changes are.
+
 ## [0.5.0] - 2026-12-09
 
 > **Behaviour changes to check your automations against:** GPS Speed values change (Companion m/s is now converted to km/h; other sources are auto-detected, `unknown` until learned). Pair binary sensors go `unavailable` (not `unknown`) after the grace window. New pairs get English entity ids regardless of HA language (existing entities are untouched). **Requires Home Assistant 2026.8 or newer** (users on 2026.3-2026.7 must update Home Assistant first; this folds in the never-released 0.4.9).
@@ -60,7 +67,7 @@
 
 - README, info.md, AUTOMATION_EXAMPLES.md and SECURITY.md brought in line with the code (direction, Approach Speed, ETA cap, reliability, filters, signal-loss sensors, entity counts, card options, supported versions).
 - Distance, altitude and speed thresholds apply to the sensor's display unit (US customary shows ft/mi/mph); examples show how to compare in metres.
-- Update Count and Last Update count any state or attribute update (for example battery); `person.*` sensors follow only the person entity; *Wait before reacting* only merges bursts.
+- Update Count and Last Update count any state or attribute update (for example battery), except a zone's Update Count, which counts only occupancy changes; `person.*` sensors follow only the person entity; *Wait before reacting* only merges bursts.
 - GPS Speed / Heading show `0` when the tracker reports zero and are `unknown` only when not reported; a zone side's GPS Accuracy is `unknown`.
 - HA downtime after a restart is credited to the current zone bucket; Android ellipsoid altitude can differ from iOS by tens of metres, so Same Altitude between them may be wrong.
 - Cards: tapping a node opens more-info, card text is English-only, and a second entry for the same pair gets `_2` ids the cards cannot discover.

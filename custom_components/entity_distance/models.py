@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from statistics import median
@@ -197,16 +198,24 @@ class PairState:
     prev_update_a: datetime | None = None
     prev_update_b: datetime | None = None
 
-    update_count_a: int = 0
-    update_count_b: int = 0
-    update_window_start_a: datetime | None = None
-    update_window_start_b: datetime | None = None
+    # Arrival times of valid observations per side (sliding "last N min" window).
+    # Pruned by time on append and on read, so the size is bounded by the update
+    # rate x updates_window_s. Transient, not persisted.
+    updates_a: deque[datetime] = field(default_factory=deque)
+    updates_b: deque[datetime] = field(default_factory=deque)
 
     data_valid: bool = False
     last_error: str | None = None
     # When the pair first went invalid while it had prior valid data. Drives the
     # display grace window (show last value instead of unknown). None when valid.
     stale_since: datetime | None = None
+
+
+def count_in_window(arrivals: deque[datetime], now: datetime, window_s: float) -> int:
+    """Drop arrivals `window_s` or more old, return how many remain."""
+    while arrivals and (now - arrivals[0]).total_seconds() >= window_s:
+        arrivals.popleft()
+    return len(arrivals)
 
 
 @dataclass

@@ -32,7 +32,7 @@ from .const import (
     DOMAIN,
 )
 from .coordinator import EntityDistanceCoordinator, calc_bucket
-from .models import PairState, _zone_match_value, friendly_name, pair_key
+from .models import PairState, _zone_match_value, count_in_window, friendly_name, pair_key
 from .object_ids import EnglishObjectIdMixin
 
 _LOGGER = logging.getLogger(__name__)
@@ -615,18 +615,8 @@ class UpdateCountSensor(EntityDistanceSensorBase):
     def native_value(self) -> int | None:
         if not self.available:
             return None
-        if self._which == "a":
-            window_start = self._pair.update_window_start_a
-            count = self._pair.update_count_a
-        else:
-            window_start = self._pair.update_window_start_b
-            count = self._pair.update_count_b
-        if window_start is None:
-            return count
-        now = dt_util.now()
-        if (now - window_start).total_seconds() >= self.coordinator.updates_window_s:
-            return 0
-        return count
+        arrivals = self._pair.updates_a if self._which == "a" else self._pair.updates_b
+        return count_in_window(arrivals, dt_util.now(), self.coordinator.updates_window_s)
 
 
 class EntityStateSensor(EntityDistanceSensorBase):

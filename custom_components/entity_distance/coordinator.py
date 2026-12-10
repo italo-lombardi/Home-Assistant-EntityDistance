@@ -74,7 +74,7 @@ from .const import (
     STATIONARY_THRESHOLD_FACTOR,
     STATIONARY_THRESHOLD_MIN_M,
 )
-from .models import GroupData, PairState, SpeedUnitDetector, pair_key
+from .models import GroupData, PairState, SpeedUnitDetector, count_in_window, pair_key
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -558,17 +558,15 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     ps.prev_update_a = ps.last_update_a
                 ps.last_update_a = now
                 if is_valid_arrival:
-                    ps.update_count_a, ps.update_window_start_a = self._advance_window(
-                        ps.update_count_a, ps.update_window_start_a, now
-                    )
+                    ps.updates_a.append(now)
+                    count_in_window(ps.updates_a, now, self._updates_window_s)
             else:
                 if first_of_batch:
                     ps.prev_update_b = ps.last_update_b
                 ps.last_update_b = now
                 if is_valid_arrival:
-                    ps.update_count_b, ps.update_window_start_b = self._advance_window(
-                        ps.update_count_b, ps.update_window_start_b, now
-                    )
+                    ps.updates_b.append(now)
+                    count_in_window(ps.updates_b, now, self._updates_window_s)
         self._pending_updates.add(entity_id)
         self.hass.async_create_task(self._debouncer.async_call())
 
@@ -1449,44 +1447,23 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
 
         return ps
 
-    def _advance_window(
-        self, count: int, window_start: datetime | None, now: datetime
-    ) -> tuple[int, datetime]:
-        """Advance the fixed (tumbling) window update counter for one side of a pair.
-
-        Returns (new_count, new_window_start). When the window is unset or
-        elapsed past `_updates_window_s`, the count restarts at 1 and the
-        window anchors at `now`. The count and window-reset boundaries are
-        deliberately co-located here — splitting them across two helpers (as
-        an earlier refactor did) made it possible to drift the `>` boundary
-        on one side without the other.
-        """
-        if window_start is None or (now - window_start).total_seconds() >= self._updates_window_s:
-            return 1, now
-        return count + 1, window_start
-
     def is_reliable(self, ps: PairState, now: datetime | None = None) -> bool:
-        """True when both sides have ≥ min_updates_reliable fixes in the fixed (tumbling) window.
+        """True when both sides have ≥ min_updates_reliable fixes in the last `_updates_window_s`.
 
         A zone is a fixed point whose state only changes with occupancy (its update
         counter is populated but says nothing about liveness), so a zone side is
-        treated as always passing. For non-zone sides, an elapsed
-        window means the stored count is stale → 0, matching UpdateCountSensor.
+        treated as always passing.
         """
         now = now or dt_util.utcnow()
 
-        def _effective_count(entity_id: str, count: int, window_start: datetime | None) -> int:
-            if entity_id.startswith("zone."):
-                return self._min_updates_reliable  # zone is not a reporting device; passes
-            if window_start is None:
-                return 0
-            if (now - window_start).total_seconds() >= self._updates_window_s:
-                return 0
-            return count
+        def _passes(entity_id: str, arrivals) -> bool:
+            return (
+                entity_id.startswith("zone.")
+                or count_in_window(arrivals, now, self._updates_window_s)
+                >= self._min_updates_reliable
+            )
 
-        count_a = _effective_count(ps.entity_a_id, ps.update_count_a, ps.update_window_start_a)
-        count_b = _effective_count(ps.entity_b_id, ps.update_count_b, ps.update_window_start_b)
-        return count_a >= self._min_updates_reliable and count_b >= self._min_updates_reliable
+        return _passes(ps.entity_a_id, ps.updates_a) and _passes(ps.entity_b_id, ps.updates_b)
 
     def is_within_grace(self, ps: PairState, now: datetime) -> bool:
         """True when a stale pair should still display its last-known values.

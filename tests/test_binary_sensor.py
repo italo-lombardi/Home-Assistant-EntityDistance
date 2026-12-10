@@ -714,8 +714,6 @@ class TestReliableBinarySensor:
         k = pair_key("person.alice", "person.bob")
         ps = PairState(entity_a_id=k[0], entity_b_id=k[1])
         ps.data_valid = True
-        ps.update_count_a = 5
-        ps.update_count_b = 5
         sensor = _make_reliable_sensor(k, ps, is_reliable_return=True)
         assert sensor.is_on is True
 
@@ -723,8 +721,6 @@ class TestReliableBinarySensor:
         k = pair_key("person.alice", "person.bob")
         ps = PairState(entity_a_id=k[0], entity_b_id=k[1])
         ps.data_valid = True
-        ps.update_count_a = 1
-        ps.update_count_b = 5
         sensor = _make_reliable_sensor(k, ps, is_reliable_return=False)
         assert sensor.is_on is False
 

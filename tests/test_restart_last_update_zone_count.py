@@ -41,13 +41,24 @@ class TestLastUpdateRestored:
         assert _make_last_update_sensor("a", ps2).native_value == live
 
     async def test_malformed_stamp_keeps_other_restores(self):
-        coord, k = _H._make_coord_with_store(
-            {"person.alice__person.bob": {"proximity_duration_s": 7.0, "last_update_a": "bogus"}}
-        )
-        await coord._async_load_state()
-        ps = coord._pair_states[k]
-        assert ps.proximity_duration_s == 7.0
-        assert ps.restored_update_a is None
+        for bad in ("bogus", "2026-13-45T00:00:00+00:00", "2026-01-01T00:00:00"):
+            coord, k = _H._make_coord_with_store(
+                {"person.alice__person.bob": {"proximity_duration_s": 7.0, "last_update_a": bad}}
+            )
+            await coord._async_load_state()
+            ps = coord._pair_states[k]
+            assert ps.proximity_duration_s == 7.0, bad
+            assert ps.restored_update_a is None, bad
+        # Whichever HA version: a parser that raises is swallowed too (not only None).
+        from unittest.mock import patch
+
+        from custom_components.entity_distance.coordinator import _parse_aware
+
+        with patch(
+            "custom_components.entity_distance.coordinator.dt_util.parse_datetime",
+            side_effect=ValueError("month must be in 1..12"),
+        ):
+            assert _parse_aware("2026-13-45T00:00:00") is None
 
 
 class TestZoneAttributeOnlyNotCounted:

@@ -350,6 +350,20 @@ def _iso(dt: datetime | None) -> str | None:
     return dt.isoformat() if dt else None
 
 
+def _parse_aware(raw: object) -> datetime | None:
+    """Parse a stored timestamp; None (never raise) when malformed, out of range or naive.
+
+    Used for display-only restores, so a corrupt stamp must not reach the per-pair
+    except in _async_load_state (which resets the whole pair) nor a timestamp sensor
+    (which rejects naive datetimes).
+    """
+    try:
+        parsed = dt_util.parse_datetime(str(raw))
+    except ValueError:
+        return None
+    return parsed if parsed is not None and parsed.tzinfo is not None else None
+
+
 def calc_bucket(distance_m: float, thresholds: dict[str, float]) -> str:
     for bucket, threshold in thresholds.items():
         if distance_m <= threshold:
@@ -1706,10 +1720,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     ps.altitude_b_m = float(alt_b_raw) if alt_b_raw is not None else None
                     alt_d_raw = blob.get("altitude_delta_m")
                     ps.altitude_delta_m = float(alt_d_raw) if alt_d_raw is not None else None
-                # Display-only: a malformed stamp must not reset the whole pair (except below).
                 for side in ("a", "b"):
                     if lu := blob.get(f"last_update_{side}"):
-                        setattr(ps, f"restored_update_{side}", dt_util.parse_datetime(str(lu)))
+                        setattr(ps, f"restored_update_{side}", _parse_aware(lu))
             except Exception:  # noqa: BLE001
                 _LOGGER.warning(
                     "entity_distance: failed to restore persisted state for pair %s, starting fresh",

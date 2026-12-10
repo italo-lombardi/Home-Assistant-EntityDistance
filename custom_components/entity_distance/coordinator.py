@@ -83,6 +83,20 @@ def _is_zone(state: State) -> bool:
     return state.entity_id.startswith("zone.")
 
 
+def _same_position(old_state: State | None, new_state: State | None) -> bool:
+    """True when both states carry numeric, exactly equal latitude/longitude and equal state.
+
+    Anything else (missing/non-numeric coordinates, no old state) is a normal fix.
+    """
+    if old_state is None or new_state is None or old_state.state != new_state.state:
+        return False
+    for key in ("latitude", "longitude"):
+        old, new = old_state.attributes.get(key), new_state.attributes.get(key)
+        if not isinstance(old, (int, float)) or not isinstance(new, (int, float)) or old != new:
+            return False
+    return True
+
+
 def _is_home_zone(state: State) -> bool:
     return state.entity_id == "zone.home"
 
@@ -420,6 +434,8 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             self._pair_states
         )
 
+        # Entities with a position-fix arrival in the current debounce batch (a same-position
+        # re-send is an update but not a fix, see _same_position).
         self._pending_updates: set[str] = set()
         self._store: Store = Store(hass, 1, f"{DOMAIN}_group_state_{entry.entry_id}")
 
@@ -550,24 +566,34 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # entity (O(1) via reverse index). Counters track valid raw arrivals,
         # decoupled from the calc-pair hold/skip logic — so users see
         # update_count and last_update move together for valid observations.
-        first_of_batch = entity_id not in self._pending_updates
+        # A same-position update (identical coordinates) still counts as an update but is
+        # not a position fix: it must not restart the speed clock nor reach _calc_pair as
+        # pending (a tracker re-sending a stale location would divide the later real
+        # displacement by the short time since the re-send).
+        is_fix = not _same_position(old_state, new_state)
+        first_of_batch = is_fix and entity_id not in self._pending_updates
         for k in self._entity_to_pairs.get(entity_id, []):
             ps = self._pair_states[k]
             if entity_id == ps.entity_a_id:
                 if first_of_batch:
-                    ps.prev_update_a = ps.last_update_a
+                    ps.prev_update_a = ps.last_pos_update_a
+                if is_fix:
+                    ps.last_pos_update_a = now
                 ps.last_update_a = now
                 if is_valid_arrival:
                     ps.updates_a.append(now)
                     count_in_window(ps.updates_a, now, self._updates_window_s)
             else:
                 if first_of_batch:
-                    ps.prev_update_b = ps.last_update_b
+                    ps.prev_update_b = ps.last_pos_update_b
+                if is_fix:
+                    ps.last_pos_update_b = now
                 ps.last_update_b = now
                 if is_valid_arrival:
                     ps.updates_b.append(now)
                     count_in_window(ps.updates_b, now, self._updates_window_s)
-        self._pending_updates.add(entity_id)
+        if is_fix:
+            self._pending_updates.add(entity_id)
         self.hass.async_create_task(self._debouncer.async_call())
 
     async def async_recalculate(self) -> None:

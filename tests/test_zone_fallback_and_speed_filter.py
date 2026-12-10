@@ -530,7 +530,7 @@ class TestPrevUpdateTracking:
         coord._entity_to_pairs = {"person.alice": [k], "person.bob": [k]}
         coord._pending_updates = set()
         t_old = datetime.now().astimezone() - timedelta(minutes=10)
-        ps.last_update_a = t_old
+        ps.last_pos_update_a = t_old
 
         def _ev(eid):
             return MagicMock(

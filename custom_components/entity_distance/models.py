@@ -192,9 +192,13 @@ class PairState:
     # last_update_* so the Last Update sensor never shows a synthetic arrival. Transient.
     resync_ref_a: datetime | None = None
     resync_ref_b: datetime | None = None
-    # Arrival before the current pending batch (last_update_* is overwritten at event
-    # time, before the calc). Lets the speed filter measure a silent device's first fix
-    # over its own silence. Transient.
+    # Position-fix arrivals (an update repeating exactly the previous coordinates is NOT one,
+    # so a cloud tracker re-sending a stale location cannot restart the speed clock).
+    # last_pos_update_* is the latest; prev_update_* the one before the current pending
+    # batch (overwritten at event time, before the calc). Lets the speed filter measure a
+    # silent device's first fix over its own silence. Transient.
+    last_pos_update_a: datetime | None = None
+    last_pos_update_b: datetime | None = None
     prev_update_a: datetime | None = None
     prev_update_b: datetime | None = None
 

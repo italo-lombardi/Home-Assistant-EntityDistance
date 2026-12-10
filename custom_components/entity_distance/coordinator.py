@@ -74,13 +74,27 @@ from .const import (
     STATIONARY_THRESHOLD_FACTOR,
     STATIONARY_THRESHOLD_MIN_M,
 )
-from .models import GroupData, PairState, SpeedUnitDetector, pair_key
+from .models import GroupData, PairState, SpeedUnitDetector, count_in_window, pair_key
 
 _LOGGER = logging.getLogger(__name__)
 
 
 def _is_zone(state: State) -> bool:
     return state.entity_id.startswith("zone.")
+
+
+def _same_position(old_state: State | None, new_state: State | None) -> bool:
+    """True when both states carry numeric, exactly equal latitude/longitude and equal state.
+
+    Anything else (missing/non-numeric coordinates, no old state) is a normal fix.
+    """
+    if old_state is None or new_state is None or old_state.state != new_state.state:
+        return False
+    for key in ("latitude", "longitude"):
+        old, new = old_state.attributes.get(key), new_state.attributes.get(key)
+        if not isinstance(old, (int, float)) or not isinstance(new, (int, float)) or old != new:
+            return False
+    return True
 
 
 def _is_home_zone(state: State) -> bool:
@@ -421,6 +435,8 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         )
 
         self._pending_updates: set[str] = set()
+        # Subset with a position fix in the batch (a same-position re-send is not one).
+        self._pending_fixes: set[str] = set()
         self._store: Store = Store(hass, 1, f"{DOMAIN}_group_state_{entry.entry_id}")
 
     @property
@@ -550,26 +566,35 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # entity (O(1) via reverse index). Counters track valid raw arrivals,
         # decoupled from the calc-pair hold/skip logic — so users see
         # update_count and last_update move together for valid observations.
+        # A same-position update (identical coordinates) is still an update and still
+        # triggers a recalc (~0 delta, so direction settles), but it is not a position
+        # fix for the speed clock: a tracker re-sending a stale location must not make the
+        # later real displacement be divided by the short time since the re-send.
+        is_fix = not _same_position(old_state, new_state)
         first_of_batch = entity_id not in self._pending_updates
         for k in self._entity_to_pairs.get(entity_id, []):
             ps = self._pair_states[k]
             if entity_id == ps.entity_a_id:
                 if first_of_batch:
-                    ps.prev_update_a = ps.last_update_a
+                    ps.prev_update_a = ps.last_pos_update_a
+                if is_fix:
+                    ps.last_pos_update_a = now
                 ps.last_update_a = now
                 if is_valid_arrival:
-                    ps.update_count_a, ps.update_window_start_a = self._advance_window(
-                        ps.update_count_a, ps.update_window_start_a, now
-                    )
+                    ps.updates_a.append(now)
+                    count_in_window(ps.updates_a, now, self._updates_window_s)
             else:
                 if first_of_batch:
-                    ps.prev_update_b = ps.last_update_b
+                    ps.prev_update_b = ps.last_pos_update_b
+                if is_fix:
+                    ps.last_pos_update_b = now
                 ps.last_update_b = now
                 if is_valid_arrival:
-                    ps.update_count_b, ps.update_window_start_b = self._advance_window(
-                        ps.update_count_b, ps.update_window_start_b, now
-                    )
+                    ps.updates_b.append(now)
+                    count_in_window(ps.updates_b, now, self._updates_window_s)
         self._pending_updates.add(entity_id)
+        if is_fix:
+            self._pending_fixes.add(entity_id)
         self.hass.async_create_task(self._debouncer.async_call())
 
     async def async_recalculate(self) -> None:
@@ -580,14 +605,16 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             return
         now = dt_util.now()
         pending = set(self._pending_updates)
+        fixes = set(self._pending_fixes)
         self._pending_updates.clear()
+        self._pending_fixes.clear()
 
         pair_states_out: dict[tuple[str, str], PairState] = {}
 
         for k, ps in self._pair_states.items():
             entity_a = ps.entity_a_id
             entity_b = ps.entity_b_id
-            pair_states_out[k] = self._calc_pair(ps, entity_a, entity_b, now, pending)
+            pair_states_out[k] = self._calc_pair(ps, entity_a, entity_b, now, pending, fixes)
 
         self._pair_states = pair_states_out
 
@@ -660,7 +687,11 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         entity_b: str,
         now: datetime,
         pending: set[str],
+        fixes: set[str] | None = None,
     ) -> PairState:
+        # fixes: pending entities with a real position fix (default: all of pending).
+        if fixes is None:
+            fixes = pending
         k = pair_key(entity_a, entity_b)
         state_a = self.hass.states.get(entity_a)
         state_b = self.hass.states.get(entity_b)
@@ -837,7 +868,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 (ps.prev_update_a, entity_a, is_zone_a),
                 (ps.prev_update_b, entity_b, is_zone_b),
             )
-            if pu is not None and e in pending and not z
+            if pu is not None and e in fixes and not z
         ]
         # K12: the baseline is the last point the pair distance MOVED beyond the noise budget
         # (speed_base_*), not the previous calc. prev_calc_time is re-stamped by every
@@ -937,7 +968,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # OTHER device already seeded the baseline: its silence is unknown, so the
             # displacement cannot be turned into a speed. Direction stays; speed/ETA unknown.
             _speed_unknown = any(
-                e in pending and not z and pu is None and other is not None and not zo
+                e in fixes and not z and pu is None and other is not None and not zo
                 for pu, e, z, other, zo in (
                     (ps.prev_update_a, entity_a, is_zone_a, ps.last_update_b, is_zone_b),
                     (ps.prev_update_b, entity_b, is_zone_b, ps.last_update_a, is_zone_a),
@@ -1091,7 +1122,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         elif (
             _arrivals := [
                 lu
-                for lu, st in ((ps.last_update_a, state_a), (ps.last_update_b, state_b))
+                for lu, st in ((ps.last_pos_update_a, state_a), (ps.last_pos_update_b, state_b))
                 if not _is_zone(st)
             ]
         ) and None not in _arrivals:
@@ -1449,44 +1480,23 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
 
         return ps
 
-    def _advance_window(
-        self, count: int, window_start: datetime | None, now: datetime
-    ) -> tuple[int, datetime]:
-        """Advance the fixed (tumbling) window update counter for one side of a pair.
-
-        Returns (new_count, new_window_start). When the window is unset or
-        elapsed past `_updates_window_s`, the count restarts at 1 and the
-        window anchors at `now`. The count and window-reset boundaries are
-        deliberately co-located here — splitting them across two helpers (as
-        an earlier refactor did) made it possible to drift the `>` boundary
-        on one side without the other.
-        """
-        if window_start is None or (now - window_start).total_seconds() >= self._updates_window_s:
-            return 1, now
-        return count + 1, window_start
-
     def is_reliable(self, ps: PairState, now: datetime | None = None) -> bool:
-        """True when both sides have ≥ min_updates_reliable fixes in the fixed (tumbling) window.
+        """True when both sides have ≥ min_updates_reliable fixes in the last `_updates_window_s`.
 
         A zone is a fixed point whose state only changes with occupancy (its update
         counter is populated but says nothing about liveness), so a zone side is
-        treated as always passing. For non-zone sides, an elapsed
-        window means the stored count is stale → 0, matching UpdateCountSensor.
+        treated as always passing.
         """
         now = now or dt_util.utcnow()
 
-        def _effective_count(entity_id: str, count: int, window_start: datetime | None) -> int:
-            if entity_id.startswith("zone."):
-                return self._min_updates_reliable  # zone is not a reporting device; passes
-            if window_start is None:
-                return 0
-            if (now - window_start).total_seconds() >= self._updates_window_s:
-                return 0
-            return count
+        def _passes(entity_id: str, arrivals) -> bool:
+            return (
+                entity_id.startswith("zone.")
+                or count_in_window(arrivals, now, self._updates_window_s)
+                >= self._min_updates_reliable
+            )
 
-        count_a = _effective_count(ps.entity_a_id, ps.update_count_a, ps.update_window_start_a)
-        count_b = _effective_count(ps.entity_b_id, ps.update_count_b, ps.update_window_start_b)
-        return count_a >= self._min_updates_reliable and count_b >= self._min_updates_reliable
+        return _passes(ps.entity_a_id, ps.updates_a) and _passes(ps.entity_b_id, ps.updates_b)
 
     def is_within_grace(self, ps: PairState, now: datetime) -> bool:
         """True when a stale pair should still display its last-known values.

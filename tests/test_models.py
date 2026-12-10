@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from custom_components.entity_distance.models import PairState, pair_key
 
@@ -47,10 +47,8 @@ class TestPairStateDefaults:
         assert ps.data_valid is False
         assert ps.today_proximity_seconds == 0.0
         assert ps.proximity_duration_s == 0.0
-        assert ps.update_count_a == 0
-        assert ps.update_count_b == 0
-        assert ps.update_window_start_a is None
-        assert ps.update_window_start_b is None
+        assert len(ps.updates_a) == 0
+        assert len(ps.updates_b) == 0
 
 
 class TestPairStateInit:
@@ -72,8 +70,6 @@ class TestPairStateInit:
         assert ps.accuracy_b is None
         assert ps.last_update_a is None
         assert ps.last_update_b is None
-        assert ps.update_window_start_a is None
-        assert ps.update_window_start_b is None
         assert ps.last_error is None
 
     def test_set_distance(self):
@@ -110,9 +106,8 @@ class TestPairStateInit:
         ps.proximity_duration_s += 3600.0
         assert ps.proximity_duration_s == 3600.0
 
-    def test_update_counts_increment(self):
-        ps = PairState(entity_a_id="person.a", entity_b_id="person.b")
-        ps.update_count_a = 5
-        ps.update_count_b = 3
-        assert ps.update_count_a == 5
-        assert ps.update_count_b == 3
+    def test_update_windows_are_per_instance(self):
+        a = PairState(entity_a_id="person.a", entity_b_id="person.b")
+        b = PairState(entity_a_id="person.a", entity_b_id="person.b")
+        a.updates_a.append(datetime(2026, 1, 1, tzinfo=UTC))
+        assert len(b.updates_a) == 0

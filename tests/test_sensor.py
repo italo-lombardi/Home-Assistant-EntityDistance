@@ -407,20 +407,23 @@ class TestTodayZoneTimeSensor:
 class TestUpdateCountSensor:
     """Test UpdateCountSensor.native_value for each entity."""
 
-    def _ps(self, data_valid: bool, count_a: int = 0, count_b: int = 0) -> PairState:
+    def _ps(
+        self, data_valid: bool, count_a: int = 0, count_b: int = 0, age_s: float = 0
+    ) -> PairState:
         ps = PairState(entity_a_id="person.a", entity_b_id="person.b")
         ps.data_valid = data_valid
-        ps.update_count_a = count_a
-        ps.update_count_b = count_b
+        at = datetime.now().astimezone() - timedelta(seconds=age_s)
+        ps.updates_a.extend([at] * count_a)
+        ps.updates_b.extend([at] * count_b)
         return ps
 
     def test_still_returns_value_when_data_invalid_a(self):
         sensor = _make_count_sensor("a", self._ps(False, count_a=5))
-        assert sensor.native_value is not None
+        assert sensor.native_value == 5
 
     def test_still_returns_value_when_data_invalid_b(self):
         sensor = _make_count_sensor("b", self._ps(False, count_b=3))
-        assert sensor.native_value is not None
+        assert sensor.native_value == 3
 
     def test_returns_update_count_a(self):
         sensor = _make_count_sensor("a", self._ps(True, count_a=42, count_b=7))
@@ -438,33 +441,13 @@ class TestUpdateCountSensor:
         sensor = _make_count_sensor("b", self._ps(True, count_a=99, count_b=0))
         assert sensor.native_value == 0
 
-    def test_expired_window_returns_zero_for_a(self):
-        from datetime import timedelta
-
-        ps = self._ps(True, count_a=5, count_b=3)
-        # Use the coordinator's window (1800s set in _make_count_sensor)
-        ps.update_window_start_a = datetime.now().astimezone() - timedelta(seconds=1800 + 60)
-        sensor = _make_count_sensor("a", ps)
+    def test_arrivals_outside_window_return_zero_for_a(self):
+        # Window is 1800 s (set in _make_count_sensor)
+        sensor = _make_count_sensor("a", self._ps(True, count_a=5, count_b=3, age_s=1860))
         assert sensor.native_value == 0
 
-    def test_active_window_returns_count_for_b(self):
-        ps = self._ps(True, count_a=1, count_b=7)
-        ps.update_window_start_b = datetime.now().astimezone()
-        sensor = _make_count_sensor("b", ps)
-        assert sensor.native_value == 7
-
-    def test_active_window_returns_count_for_a(self):
-        ps = self._ps(True, count_a=4, count_b=1)
-        ps.update_window_start_a = datetime.now().astimezone()
-        sensor = _make_count_sensor("a", ps)
-        assert sensor.native_value == 4
-
-    def test_expired_window_returns_zero_for_b(self):
-        from datetime import timedelta
-
-        ps = self._ps(True, count_a=2, count_b=9)
-        ps.update_window_start_b = datetime.now().astimezone() - timedelta(seconds=1800 + 60)
-        sensor = _make_count_sensor("b", ps)
+    def test_arrivals_outside_window_return_zero_for_b(self):
+        sensor = _make_count_sensor("b", self._ps(True, count_a=2, count_b=9, age_s=1860))
         assert sensor.native_value == 0
 
 

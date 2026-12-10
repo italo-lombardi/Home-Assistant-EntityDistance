@@ -437,9 +437,11 @@ class TestSpeedFilterSparseFixBaseline:
         for minute in range(1, 61):
             t = t0 + timedelta(minutes=minute)
             ps.last_update_a = ps.last_update_b = t  # both arrivals, sub-noise jitter
+            ps.last_pos_update_a = ps.last_pos_update_b = t
             assert self._calc(coord, ps, t, 1002.0, {"person.alice", "person.bob"}).data_valid
         t = t0 + timedelta(minutes=60, seconds=30)
         ps.last_update_a = t
+        ps.last_pos_update_a = t
         result = self._calc(coord, ps, t, 31_000.0, {"person.alice"})
         assert result.data_valid is False
         assert result.last_error == "speed_filter"
@@ -449,12 +451,15 @@ class TestSpeedFilterSparseFixBaseline:
         silence start, so A's far fix after 10 min (60 km/h) is accepted."""
         coord, ps, t0 = self._seeded()
         ps.last_update_a = t0
+        ps.last_pos_update_a = t0
         for offset in (120, 300, 590):
             t = t0 + timedelta(seconds=offset)
             ps.last_update_b = t
+            ps.last_pos_update_b = t
             assert self._calc(coord, ps, t, 1003.0, {"person.bob"}).data_valid
         t = t0 + timedelta(seconds=600)
         ps.last_update_a = t
+        ps.last_pos_update_a = t
         assert self._calc(coord, ps, t, 11_000.0, {"person.alice"}).data_valid
 
     def test_real_teleport_after_ticks_is_still_rejected(self):
@@ -529,8 +534,9 @@ class TestPrevUpdateTracking:
         coord.hass.async_create_task = MagicMock()
         coord._entity_to_pairs = {"person.alice": [k], "person.bob": [k]}
         coord._pending_updates = set()
+        coord._pending_fixes = set()
         t_old = datetime.now().astimezone() - timedelta(minutes=10)
-        ps.last_update_a = t_old
+        ps.last_pos_update_a = t_old
 
         def _ev(eid):
             return MagicMock(
@@ -587,6 +593,7 @@ class TestSpeedFilterRealZone:
         t0 = datetime.now().astimezone()
         self._calc(coord, ps, t0, 1000.0)
         ps.last_update_a = t0 + timedelta(minutes=5)
+        ps.last_pos_update_a = t0 + timedelta(minutes=5)
         self._calc(coord, ps, t0 + timedelta(minutes=6), 1000.0)
         assert ps.speed_base_time == t0 + timedelta(minutes=5)
 

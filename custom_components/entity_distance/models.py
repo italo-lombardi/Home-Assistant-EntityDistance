@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from statistics import median
@@ -191,22 +192,34 @@ class PairState:
     # last_update_* so the Last Update sensor never shows a synthetic arrival. Transient.
     resync_ref_a: datetime | None = None
     resync_ref_b: datetime | None = None
-    # Arrival before the current pending batch (last_update_* is overwritten at event
-    # time, before the calc). Lets the speed filter measure a silent device's first fix
-    # over its own silence. Transient.
+    # Position-fix arrivals (an update repeating exactly the previous coordinates is NOT one,
+    # so a cloud tracker re-sending a stale location cannot restart the speed clock).
+    # last_pos_update_* is the latest; prev_update_* the one before the current pending
+    # batch (overwritten at event time, before the calc). Lets the speed filter measure a
+    # silent device's first fix over its own silence. Transient.
+    last_pos_update_a: datetime | None = None
+    last_pos_update_b: datetime | None = None
     prev_update_a: datetime | None = None
     prev_update_b: datetime | None = None
 
-    update_count_a: int = 0
-    update_count_b: int = 0
-    update_window_start_a: datetime | None = None
-    update_window_start_b: datetime | None = None
+    # Arrival times of valid observations per side (sliding "last N min" window).
+    # Pruned by time on append and on read, so the size is bounded by the update
+    # rate x updates_window_s. Transient, not persisted.
+    updates_a: deque[datetime] = field(default_factory=deque)
+    updates_b: deque[datetime] = field(default_factory=deque)
 
     data_valid: bool = False
     last_error: str | None = None
     # When the pair first went invalid while it had prior valid data. Drives the
     # display grace window (show last value instead of unknown). None when valid.
     stale_since: datetime | None = None
+
+
+def count_in_window(arrivals: deque[datetime], now: datetime, window_s: float) -> int:
+    """Drop arrivals `window_s` or more old, return how many remain."""
+    while arrivals and (now - arrivals[0]).total_seconds() >= window_s:
+        arrivals.popleft()
+    return len(arrivals)
 
 
 @dataclass

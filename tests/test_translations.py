@@ -37,14 +37,16 @@ def test_locale_has_exactly_the_source_keys(path):
 
 
 def test_reliability_and_filter_help_text_matches_behaviour():
-    """Options help must describe the fixed-window update count and signal-loss handling."""
+    """Options help must describe the sliding-window update count and signal-loss handling."""
     for step in ("config", "options"):
         adv = _load(COMPONENT / "strings.json")[step]["step"]["advanced"]
         data, desc = adv["data"], adv["data_description"]
         assert "onsecutive" not in data["min_updates_reliable"]
         assert "onsecutive" not in desc["min_updates_reliable"]
         assert "onsecutive" not in desc["require_reliable"]
-        assert "30-minute" in desc["min_updates_reliable"]
+        assert "last 30 minutes" in desc["min_updates_reliable"]
+        assert "fixed" not in desc["min_updates_reliable"]
+        assert "fixed" not in desc["require_reliable"]
         assert "signal loss" in desc["max_accuracy_m"]
         assert "unavailable" in desc["grace_window_s"]
         assert "unknown" not in desc["grace_window_s"]

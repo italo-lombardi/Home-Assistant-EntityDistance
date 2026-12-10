@@ -420,77 +420,12 @@ class TestProximitySincePersistence:
 
 
 # ---------------------------------------------------------------------------
-# _advance_window and is_reliable
+# is_reliable
 # ---------------------------------------------------------------------------
 
 
-class TestAdvanceWindow:
-    """Test EntityDistanceCoordinator._advance_window helper."""
-
-    def _make_coordinator(self):
-        from custom_components.entity_distance.coordinator import (
-            EntityDistanceCoordinator,
-        )
-
-        coordinator = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
-        coordinator._min_updates_reliable = 3
-        coordinator._updates_window_s = 1800.0
-        return coordinator
-
-    def test_first_call_no_window_returns_1_and_anchors(self):
-        coordinator = self._make_coordinator()
-        now = datetime.now().astimezone()
-        count, ws = coordinator._advance_window(0, None, now)
-        assert count == 1
-        assert ws == now
-
-    def test_within_window_increments_and_keeps_anchor(self):
-        coordinator = self._make_coordinator()
-        now = datetime.now().astimezone()
-        window_start = now - timedelta(seconds=60)
-        count, ws = coordinator._advance_window(5, window_start, now)
-        assert count == 6
-        assert ws == window_start
-
-    def test_elapsed_window_resets_to_1_and_reanchors(self):
-        from custom_components.entity_distance.const import (
-            DEFAULT_UPDATES_WINDOW_S as UPDATES_FREQUENCY_WINDOW_S,
-        )
-
-        coordinator = self._make_coordinator()
-        now = datetime.now().astimezone()
-        old_window = now - timedelta(seconds=UPDATES_FREQUENCY_WINDOW_S + 10)
-        count, ws = coordinator._advance_window(10, old_window, now)
-        assert count == 1
-        assert ws == now
-
-    def test_at_exactly_window_boundary_resets(self):
-        from custom_components.entity_distance.const import (
-            DEFAULT_UPDATES_WINDOW_S as UPDATES_FREQUENCY_WINDOW_S,
-        )
-
-        coordinator = self._make_coordinator()
-        now = datetime.now().astimezone()
-        exactly_at_boundary = now - timedelta(seconds=UPDATES_FREQUENCY_WINDOW_S)
-        count, ws = coordinator._advance_window(5, exactly_at_boundary, now)
-        assert count == 1
-        assert ws == now
-
-    def test_one_second_before_boundary_does_not_reset(self):
-        from custom_components.entity_distance.const import (
-            DEFAULT_UPDATES_WINDOW_S as UPDATES_FREQUENCY_WINDOW_S,
-        )
-
-        coordinator = self._make_coordinator()
-        now = datetime.now().astimezone()
-        just_inside = now - timedelta(seconds=UPDATES_FREQUENCY_WINDOW_S - 1)
-        count, ws = coordinator._advance_window(5, just_inside, now)
-        assert count == 6
-        assert ws == just_inside
-
-
 class TestIsReliable:
-    """Test EntityDistanceCoordinator.is_reliable helper."""
+    """Test EntityDistanceCoordinator.is_reliable helper (sliding window)."""
 
     def _make_coordinator(self, min_updates: int = 3):
         from custom_components.entity_distance.coordinator import (
@@ -502,106 +437,53 @@ class TestIsReliable:
         coordinator._updates_window_s = 600.0
         return coordinator
 
-    def _fresh_window(self, ps):
-        # Non-zero counts only count while the window is live. Anchor both sides'
-        # window at now so is_reliable() reads the stored count, not a stale 0.
+    def _ps(self, count_a, count_b, a="person.a", b="person.b"):
         from homeassistant.util import dt as dt_util
 
+        ps = PairState(entity_a_id=a, entity_b_id=b)
         now = dt_util.utcnow()
-        ps.update_window_start_a = now
-        ps.update_window_start_b = now
+        ps.updates_a.extend([now] * count_a)
+        ps.updates_b.extend([now] * count_b)
+        return ps
 
     def test_reliable_when_both_counts_meet_threshold(self):
-        coordinator = self._make_coordinator(3)
-        ps = PairState(entity_a_id="person.a", entity_b_id="person.b")
-        ps.update_count_a = 3
-        ps.update_count_b = 3
-        self._fresh_window(ps)
-        assert coordinator.is_reliable(ps) is True
+        assert self._make_coordinator(3).is_reliable(self._ps(3, 3)) is True
 
     def test_reliable_when_counts_exceed_threshold(self):
-        coordinator = self._make_coordinator(3)
-        ps = PairState(entity_a_id="person.a", entity_b_id="person.b")
-        ps.update_count_a = 10
-        ps.update_count_b = 5
-        self._fresh_window(ps)
-        assert coordinator.is_reliable(ps) is True
+        assert self._make_coordinator(3).is_reliable(self._ps(10, 5)) is True
 
     def test_not_reliable_when_a_below_threshold(self):
-        coordinator = self._make_coordinator(3)
-        ps = PairState(entity_a_id="person.a", entity_b_id="person.b")
-        ps.update_count_a = 2
-        ps.update_count_b = 5
-        self._fresh_window(ps)
-        assert coordinator.is_reliable(ps) is False
+        assert self._make_coordinator(3).is_reliable(self._ps(2, 5)) is False
 
     def test_not_reliable_when_b_below_threshold(self):
-        coordinator = self._make_coordinator(3)
-        ps = PairState(entity_a_id="person.a", entity_b_id="person.b")
-        ps.update_count_a = 5
-        ps.update_count_b = 1
-        self._fresh_window(ps)
-        assert coordinator.is_reliable(ps) is False
+        assert self._make_coordinator(3).is_reliable(self._ps(5, 1)) is False
 
     def test_not_reliable_when_both_zero(self):
-        coordinator = self._make_coordinator(3)
-        ps = PairState(entity_a_id="person.a", entity_b_id="person.b")
-        ps.update_count_a = 0
-        ps.update_count_b = 0
-        self._fresh_window(ps)
-        assert coordinator.is_reliable(ps) is False
+        assert self._make_coordinator(3).is_reliable(self._ps(0, 0)) is False
 
     def test_reliable_with_min_1(self):
-        coordinator = self._make_coordinator(1)
-        ps = PairState(entity_a_id="person.a", entity_b_id="person.b")
-        ps.update_count_a = 1
-        ps.update_count_b = 1
-        self._fresh_window(ps)
-        assert coordinator.is_reliable(ps) is True
+        assert self._make_coordinator(1).is_reliable(self._ps(1, 1)) is True
 
     def test_not_reliable_with_min_1_when_zero(self):
-        coordinator = self._make_coordinator(1)
-        ps = PairState(entity_a_id="person.a", entity_b_id="person.b")
-        ps.update_count_a = 0
-        ps.update_count_b = 1
-        self._fresh_window(ps)
-        assert coordinator.is_reliable(ps) is False
+        assert self._make_coordinator(1).is_reliable(self._ps(0, 1)) is False
 
     def test_zone_side_always_passes(self):
-        # RELIABLE-ZONE-1: a zone.* side never emits state_changed so its update
-        # counter never advances — treat it as passing regardless of count/window.
+        # RELIABLE-ZONE-1: a zone.* side never emits state_changed so it has no
+        # arrivals — treat it as passing regardless.
         coordinator = self._make_coordinator(3)
-        ps = PairState(entity_a_id="zone.home", entity_b_id="person.b")
-        ps.update_count_a = 0
-        ps.update_window_start_a = None
-        ps.update_count_b = 3
-        self._fresh_window(ps)
-        ps.update_window_start_a = None  # zone side genuinely never anchored
-        assert coordinator.is_reliable(ps) is True
+        assert coordinator.is_reliable(self._ps(0, 3, a="zone.home")) is True
 
-    def test_not_reliable_when_window_none(self):
-        # B1: non-zone side with no window anchor → stale count treated as 0.
-        coordinator = self._make_coordinator(3)
-        ps = PairState(entity_a_id="person.a", entity_b_id="person.b")
-        ps.update_count_a = 5
-        ps.update_count_b = 5
-        ps.update_window_start_a = None
-        ps.update_window_start_b = None
-        assert coordinator.is_reliable(ps) is False
-
-    def test_not_reliable_when_window_elapsed(self):
-        # B1: window older than _updates_window_s → count is stale → 0.
+    def test_not_reliable_when_arrivals_outside_window(self):
+        # Arrivals older than _updates_window_s no longer count.
         from datetime import timedelta
 
         from homeassistant.util import dt as dt_util
 
         coordinator = self._make_coordinator(3)
         ps = PairState(entity_a_id="person.a", entity_b_id="person.b")
-        ps.update_count_a = 5
-        ps.update_count_b = 5
         stale = dt_util.utcnow() - timedelta(seconds=coordinator._updates_window_s + 10)
-        ps.update_window_start_a = stale
-        ps.update_window_start_b = stale
+        ps.updates_a.extend([stale] * 5)
+        ps.updates_b.extend([stale] * 5)
         assert coordinator.is_reliable(ps) is False
 
 
@@ -1159,9 +1041,9 @@ class TestCalcPairTimingEdges:
 
 
 class TestStateChangedUpdateWindowTracking:
-    """_async_state_changed sets update_window_start when an event arrives.
+    """_async_state_changed records an arrival when an event arrives.
 
-    (Counter tracking moved out of _calc_pair so update_count and last_update
+    (Counter tracking moved out of _calc_pair so the update count and last_update
     advance together — see CHANGELOG 0.2.6.)
     """
 
@@ -1176,7 +1058,7 @@ class TestStateChangedUpdateWindowTracking:
         }
         return ev
 
-    def test_entity_a_in_pending_sets_window_start(self):
+    def test_entity_a_in_pending_records_arrival(self):
         from custom_components.entity_distance.models import pair_key
 
         coordinator = _make_calc_pair_coordinator()
@@ -1187,20 +1069,18 @@ class TestStateChangedUpdateWindowTracking:
             "person.bob": [pair_key("person.alice", "person.bob")],
         }
         coordinator._pending_updates = set()
+        coordinator._pending_fixes = set()
         coordinator.hass.async_create_task = MagicMock()
 
         k = pair_key("person.alice", "person.bob")
         ps = coordinator._pair_states[k]
-        ps.update_window_start_a = None
-        ps.update_count_a = 0
 
         coordinator._async_state_changed(self._make_event("person.alice"))
 
-        assert ps.update_window_start_a is not None
-        assert ps.update_count_a == 1
+        assert len(ps.updates_a) == 1
         assert ps.last_update_a is not None
 
-    def test_entity_b_in_pending_sets_window_start(self):
+    def test_entity_b_in_pending_records_arrival(self):
         from custom_components.entity_distance.models import pair_key
 
         coordinator = _make_calc_pair_coordinator()
@@ -1211,17 +1091,15 @@ class TestStateChangedUpdateWindowTracking:
             "person.bob": [pair_key("person.alice", "person.bob")],
         }
         coordinator._pending_updates = set()
+        coordinator._pending_fixes = set()
         coordinator.hass.async_create_task = MagicMock()
 
         k = pair_key("person.alice", "person.bob")
         ps = coordinator._pair_states[k]
-        ps.update_window_start_b = None
-        ps.update_count_b = 0
 
         coordinator._async_state_changed(self._make_event("person.bob"))
 
-        assert ps.update_window_start_b is not None
-        assert ps.update_count_b == 1
+        assert len(ps.updates_b) == 1
         assert ps.last_update_b is not None
 
     def test_counter_increments_during_resync_hold(self):
@@ -1238,17 +1116,17 @@ class TestStateChangedUpdateWindowTracking:
             "person.bob": [pair_key("person.alice", "person.bob")],
         }
         coordinator._pending_updates = set()
+        coordinator._pending_fixes = set()
         coordinator.hass.async_create_task = MagicMock()
 
         k = pair_key("person.alice", "person.bob")
         coordinator._resync_holding[k] = True
 
         ps = coordinator._pair_states[k]
-        ps.update_count_a = 0
 
         coordinator._async_state_changed(self._make_event("person.alice"))
 
-        assert ps.update_count_a == 1, "counter must advance even during hold"
+        assert len(ps.updates_a) == 1, "counter must advance even during hold"
 
     def test_counter_does_not_increment_when_unavailable(self):
         """An unavailable/unknown transition is an arrival event but carries
@@ -1267,11 +1145,11 @@ class TestStateChangedUpdateWindowTracking:
             "person.bob": [pair_key("person.alice", "person.bob")],
         }
         coordinator._pending_updates = set()
+        coordinator._pending_fixes = set()
         coordinator.hass.async_create_task = MagicMock()
 
         k = pair_key("person.alice", "person.bob")
         ps = coordinator._pair_states[k]
-        ps.update_count_a = 0
 
         for state in ("unavailable", "unknown"):
             ev = MagicMock()
@@ -1282,7 +1160,7 @@ class TestStateChangedUpdateWindowTracking:
             }
             coordinator._async_state_changed(ev)
 
-        assert ps.update_count_a == 0, "counter must not advance on unavailable/unknown"
+        assert len(ps.updates_a) == 0, "counter must not advance on unavailable/unknown"
         assert ps.last_update_a is not None, "last_update still advances on any arrival"
 
     def test_counter_skips_when_new_state_missing(self):
@@ -1300,11 +1178,11 @@ class TestStateChangedUpdateWindowTracking:
             "person.bob": [pair_key("person.alice", "person.bob")],
         }
         coordinator._pending_updates = set()
+        coordinator._pending_fixes = set()
         coordinator.hass.async_create_task = MagicMock()
 
         k = pair_key("person.alice", "person.bob")
         ps = coordinator._pair_states[k]
-        ps.update_count_a = 0
 
         ev = MagicMock()
         ev.data = {
@@ -1314,7 +1192,7 @@ class TestStateChangedUpdateWindowTracking:
         }
         coordinator._async_state_changed(ev)
 
-        assert ps.update_count_a == 0
+        assert len(ps.updates_a) == 0
         assert ps.last_update_a is not None
 
 
@@ -1381,8 +1259,6 @@ class TestCalcPairRequireReliable:
 
         k = pair_key("person.alice", "person.bob")
         ps = coordinator._pair_states[k]
-        ps.update_count_a = 0
-        ps.update_count_b = 0
         ps.proximity = False  # was not in proximity
 
         state_a = make_state("person.alice", 51.5, -0.1)
@@ -1514,8 +1390,6 @@ class TestNoBusEvents:
         a, b = "person.alice", "person.bob"
         k = pair_key(a, b)
         ps = PairState(entity_a_id=k[0], entity_b_id=k[1])
-        ps.update_count_a = 5
-        ps.update_count_b = 5
         state_a = make_state(a, 51.5, -0.1, 20)
         state_b = make_state(b, 51.501, -0.1, 20)
         coordinator.hass.states.get = MagicMock(
@@ -1545,8 +1419,6 @@ class TestNoBusEvents:
         ps = PairState(entity_a_id=k[0], entity_b_id=k[1])
         ps.proximity = True
         ps.proximity_since = datetime(2024, 6, 1, 11, 0, 0, tzinfo=UTC)
-        ps.update_count_a = 5
-        ps.update_count_b = 5
         state_a = make_state(a, 51.5, -0.1, 20)
         state_b = make_state(b, 51.501, -0.1, 20)
         coordinator.hass.states.get = MagicMock(
@@ -1576,8 +1448,6 @@ class TestNoBusEvents:
         k = pair_key(a, b)
         ps = PairState(entity_a_id=k[0], entity_b_id=k[1])
         ps.proximity = False
-        ps.update_count_a = 5
-        ps.update_count_b = 5
         state_a = make_state(a, 51.5, -0.1, 20)
         state_b = make_state(b, 51.501, -0.1, 20)
         coordinator.hass.states.get = MagicMock(
@@ -1963,6 +1833,7 @@ class TestCoordinatorLifecycle:
         coord._debouncer = MagicMock()
         coord._debouncer.async_call = MagicMock(return_value=None)
         coord._pending_updates = set()
+        coord._pending_fixes = set()
         coord.hass.async_create_task = MagicMock()
 
         event = MagicMock()
@@ -1982,6 +1853,7 @@ class TestCoordinatorLifecycle:
         coord._debouncer = MagicMock()
         coord._debouncer.async_call = MagicMock(return_value=None)
         coord._pending_updates = set()
+        coord._pending_fixes = set()
         coord.hass.async_create_task = MagicMock()
 
         event = MagicMock()
@@ -1996,7 +1868,7 @@ class TestCoordinatorLifecycle:
 
     async def test_async_state_changed_invalid_arrival_skips_counter_for_b(self, hass):
         # Entity B transitions to unavailable: last_update_b advances but
-        # update_count_b stays put (flapping device must not pass reliability).
+        # the update window stays put (flapping device must not pass reliability).
         from unittest.mock import MagicMock
 
         from homeassistant.const import STATE_UNAVAILABLE
@@ -2005,10 +1877,11 @@ class TestCoordinatorLifecycle:
         coord._debouncer = MagicMock()
         coord._debouncer.async_call = MagicMock(return_value=None)
         coord._pending_updates = set()
+        coord._pending_fixes = set()
         coord.hass.async_create_task = MagicMock()
 
         # Snapshot counts before
-        before = {k: ps.update_count_b for k, ps in coord._pair_states.items()}
+        before = {k: len(ps.updates_b) for k, ps in coord._pair_states.items()}
 
         new_state = MagicMock()
         new_state.state = STATE_UNAVAILABLE
@@ -2021,7 +1894,7 @@ class TestCoordinatorLifecycle:
 
         coord._async_state_changed(event)
         for k, ps in coord._pair_states.items():
-            assert ps.update_count_b == before[k]
+            assert len(ps.updates_b) == before[k]
             assert ps.last_update_b is not None
 
 
@@ -2052,6 +1925,7 @@ class TestCoordinatorAsyncRecalculate:
         ps.distance_m = 500.0
         coord._pair_states = {k: ps}
         coord._pending_updates = {"person.alice"}
+        coord._pending_fixes = {"person.alice"}
         coord._unloaded = False
         coord.hass = MagicMock()
         coord.hass.is_stopping = False
@@ -2088,6 +1962,7 @@ class TestCoordinatorAsyncRecalculate:
         ps.distance_m = None
         coord._pair_states = {k: ps}
         coord._pending_updates = set()
+        coord._pending_fixes = set()
         coord._unloaded = False
         coord.hass = MagicMock()
         coord.hass.is_stopping = False
@@ -2131,6 +2006,7 @@ class TestCoordinatorAsyncUpdateData:
         ps.data_valid = False
         coord._pair_states = {k: ps}
         coord._pending_updates = set()
+        coord._pending_fixes = set()
         coord._bucket_thresholds = {}
         coord._resync_holding = {}
         coord._resync_hold_until = {}

@@ -164,6 +164,7 @@ def _make_coordinator(
     coord._resync_holding = {}
     coord._resync_hold_until = {}
     coord._min_updates_reliable = min_updates_reliable
+    coord._updates_window_s = 1800.0
     coord._require_reliable = require_reliable
     coord._altitude_aligned_threshold_m = 5.0
     coord._max_vertical_accuracy_m = 0.0
@@ -555,8 +556,6 @@ class TestCalcPairNoEvents:
         coord = self._setup(min_updates=1)
         ps = _fresh_pair()
         ps.proximity = False
-        ps.update_count_a = 5
-        ps.update_count_b = 5
 
         with patch(
             "custom_components.entity_distance.coordinator.ha_distance",
@@ -572,8 +571,6 @@ class TestCalcPairNoEvents:
         ps = _fresh_pair()
         ps.proximity = True
         ps.proximity_since = datetime(2024, 6, 1, 11, 0, 0, tzinfo=UTC)
-        ps.update_count_a = 5
-        ps.update_count_b = 5
 
         with patch(
             "custom_components.entity_distance.coordinator.ha_distance",
@@ -588,8 +585,6 @@ class TestCalcPairNoEvents:
         coord = self._setup()
         ps = _fresh_pair()
         ps.proximity = False
-        ps.update_count_a = 5
-        ps.update_count_b = 5
 
         with patch(
             "custom_components.entity_distance.coordinator.ha_distance",
@@ -605,8 +600,6 @@ class TestCalcPairNoEvents:
         coord = self._setup(min_updates=10)
         ps = _fresh_pair()
         ps.proximity = False
-        ps.update_count_a = 1  # below min_updates_reliable of 10
-        ps.update_count_b = 1
 
         with patch(
             "custom_components.entity_distance.coordinator.ha_distance",

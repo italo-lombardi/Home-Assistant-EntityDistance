@@ -20,7 +20,7 @@ Track the distance between any two or more entities — people, devices, or zone
 - GPS accuracy and implied speed filters — reject unreliable location updates
 - **Person source fallback** — altitude, speed, heading, and vertical accuracy automatically read from active source device tracker for `person.*` entities
 - **HA 2026.7 compatible** — sensors stay valid when a person is home via WiFi/BT scanner (zone coordinate fallback); direction, approach speed and ETA still work for a partner approaching them
-- Reliability tracking — min update count in a fixed 30-minute window before the In Proximity sensor turns ON
+- Reliability tracking — min update count in the last 30 minutes (sliding window) before the In Proximity sensor turns ON
 - Diagnostic sensors — GPS accuracy, GPS speed, GPS heading, GPS vertical accuracy, last update, update count per entity
 - Refresh button — triggers mobile app location update for all entities in the group
 - Reset Proximity Duration button — zeroes the cumulative proximity-duration counter and starts a fresh count

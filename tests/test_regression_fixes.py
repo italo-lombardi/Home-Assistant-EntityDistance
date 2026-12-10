@@ -58,6 +58,7 @@ def _make_coordinator(
     coord._resync_holding = {}
     coord._resync_hold_until = {}
     coord._min_updates_reliable = min_updates_reliable
+    coord._updates_window_s = 1800.0
     coord._require_reliable = require_reliable
     coord._altitude_aligned_threshold_m = 5.0
     coord._max_vertical_accuracy_m = 0.0
@@ -637,7 +638,6 @@ class TestTodayProximityAfterReliabilityCheck:
         ps.prev_calc_time = datetime(2024, 6, 1, 11, 55, 0, tzinfo=UTC)  # 5 min ago
         ps.today_reset_date = _NOW.date()
         ps.today_proximity_seconds = 0.0
-        # update_count_a/b = 0 → not reliable (need >= 5)
 
         with patch(
             "custom_components.entity_distance.coordinator.ha_distance",
@@ -671,9 +671,6 @@ class TestTodayProximityAfterReliabilityCheck:
         ps.prev_calc_time = datetime(2024, 6, 1, 11, 55, 0, tzinfo=UTC)
         ps.today_reset_date = _NOW.date()
         ps.today_proximity_seconds = 3300.0  # 55 min
-        # update_count_a/b = 5 → reliable
-        ps.update_count_a = 5
-        ps.update_count_b = 5
 
         with patch(
             "custom_components.entity_distance.coordinator.ha_distance",
@@ -808,7 +805,7 @@ class TestLastSeenTogetherSemantics:
         ps = _fresh_pair()
         ps.proximity = False
         ps.last_seen_together = None
-        # update_count = 0 → not reliable (need >= 5) → guard blocks entry
+        # no recorded updates → not reliable → guard blocks entry
 
         with patch(
             "custom_components.entity_distance.coordinator.ha_distance",
@@ -1569,6 +1566,7 @@ class TestResyncHoldFlushesProximity:
         coord._resync_hold_s = 60.0
         coord._grace_window_s = 900.0
         coord._min_updates_reliable = 1
+        coord._updates_window_s = 1800.0
         coord._require_reliable = False
         coord._altitude_aligned_threshold_m = 5.0
         coord._max_vertical_accuracy_m = 0.0
@@ -2245,8 +2243,6 @@ class TestCumulativeSensorCoordinatorFailedReturnsNone:
         ps.today_proximity_seconds = 60.0
         ps.today_zone_seconds = {"very_near": 30.0}
         ps.last_seen_together = None
-        ps.update_count_a = 5
-        ps.update_window_start_a = None
         coordinator.data = GroupData(pairs={k: ps})
         coordinator.bucket_thresholds = {"very_near": 200, "near": 1000, "mid": 5000, "far": 20000}
         coordinator.updates_window_s = 1800

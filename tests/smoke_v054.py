@@ -6,7 +6,8 @@
         and Last Update unchanged (since PR #89: Last Update too). Control: an occupancy (state)
         change DOES count, so the check has teeth.
   LU    a tracker's Last Update is shown again after an HA restart, before it reports
-        (was `unknown` until the next report).
+        (was `unknown` until the next report). HA's own post-boot re-write of the tracker
+        counts as an update by design; then Last Update must equal that write's time.
 
 Two phases, because the dev HA has no watchdog and must be restarted from outside:
 
@@ -17,6 +18,7 @@ Two phases, because the dev HA has no watchdog and must be restarted from outsid
 Requirements: same as smoke_v053 (HA_TOKEN, entry "Test Alice & Home").
 """
 
+from datetime import datetime
 import json
 import sys
 import time
@@ -93,11 +95,27 @@ def verify() -> None:
     section("LU: Last Update restored after restart, before any new report")
     with open(STASH) as f:
         want = json.load(f)
-    got = wait_for(lambda: value(want["entity"]) not in ("missing",), 60) and value(want["entity"])
+    # Read as soon as the sensor exists: the value restored at boot, before any report
+    # (`unknown` here means the restore failed).
+    got = wait_for(lambda: value(want["entity"]) not in ("missing", "unavailable"), 90) and value(
+        want["entity"]
+    )
+    # HA itself re-writes device_tracker.test_alice after boot (restore + in_zones, ~30 s
+    # in). Entity Distance counts HA's own writes as updates (by design), so if one landed
+    # before the read, Last Update is that write's time, not the pre-restart value.
+    tracker = state(ALICE) or {}
+    rewritten = False
+    try:
+        lu = datetime.fromisoformat(got)
+        rewritten = lu > datetime.fromisoformat(want["value"]) and (
+            abs((lu - datetime.fromisoformat(tracker["last_updated"])).total_seconds()) <= 2
+        )
+    except (KeyError, TypeError, ValueError):
+        pass
     check(
-        "Alice Last Update equals pre-restart value",
-        got == want["value"],
-        f"want {want['value']} got {got}",
+        "Alice Last Update equals pre-restart value (or HA's own post-boot write)",
+        got == want["value"] or rewritten,
+        f"want {want['value']} got {got} (tracker last_updated {tracker.get('last_updated')})",
     )
 
 

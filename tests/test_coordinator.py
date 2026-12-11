@@ -3642,7 +3642,9 @@ class TestResetProximityDuration:
         assert ps.proximity_since is not None
         assert abs((ps.proximity_since - now).total_seconds()) < 2
         assert abs((ps.proximity_tracking_started - now).total_seconds()) < 2
-        assert abs((ps.prev_calc_time - now).total_seconds()) < 2
+        # Untouched: the restore credits the open session from proximity_since, and
+        # Today counters keep the slice since the last tick.
+        assert ps.prev_calc_time == before
         coord._store.async_save.assert_awaited_once()  # persisted immediately
         coord.async_update_listeners.assert_called_once()
 

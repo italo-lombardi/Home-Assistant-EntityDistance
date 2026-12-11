@@ -12,6 +12,7 @@ import logging
 from unittest.mock import AsyncMock, MagicMock
 
 from homeassistant.helpers.debounce import Debouncer
+import pytest
 
 from tests.test_coordinator import _make_calc_pair_coordinator
 
@@ -27,7 +28,10 @@ def _coord(hass):
     return coord
 
 
-async def test_arrival_during_save_is_recalculated(hass):
+# 5 yields: the cooldown-0 timer fires during the save. 1 yield: it is still due when the
+# save returns and would fire while the lock is held (needs the cancel before re-arm).
+@pytest.mark.parametrize("yields", [1, 5])
+async def test_arrival_during_save_is_recalculated(hass, yields):
     coord = _coord(hass)
     batches: list[set[str]] = []
     real_calc = coord._calc_pair
@@ -46,7 +50,7 @@ async def test_arrival_during_save_is_recalculated(hass):
             # A state change lands mid-save, exactly as _async_state_changed does it.
             coord._pending_updates.add("person.bob")
             hass.async_create_task(coord._debouncer.async_call())
-            for _ in range(5):  # let the cooldown-0 timer fire while the lock is held
+            for _ in range(yields):
                 await asyncio.sleep(0)
 
     coord._async_save_state = save

@@ -681,7 +681,10 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # drops a timer that fires while this call still holds its lock (always the case
         # with debounce 0), so it would wait for the next state change or 1-min tick
         # (observed 14 s stale distance at a zone exit). Re-arm it for the pending batch.
+        # A timer armed mid-save may still be due: it would fire while the lock is
+        # held and clear the request, so cancel it and arm a fresh one.
         if self._pending_updates and self._debouncer is not None:
+            self._debouncer.async_cancel()
             await self._debouncer.async_call()
 
     def _speed_kmh(
@@ -1583,10 +1586,6 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # which would drop the segment and lose credit on the next EXIT).
             if ps.proximity and ps.proximity_since is not None:
                 ps.proximity_since = now
-            # The load path re-anchors a restart gap on prev_calc_time and folds
-            # it back into proximity_duration_s; re-stamp it so a restart right
-            # after a reset does not resurrect the time we just zeroed.
-            ps.prev_calc_time = now
         # Persist immediately so the zeroed total survives a restart, then push
         # the new values to the sensors without running a full recalculate tick.
         await self._async_save_state()

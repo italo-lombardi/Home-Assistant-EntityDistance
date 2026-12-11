@@ -3,7 +3,7 @@
 
   ZONE  attribute-only writes to zone.home (state unchanged, as HA does at boot when it
         re-adds every tracker to device_trackers) leave the zone side's Update Count
-        and Last Update unchanged (since PR #88: Last Update too). Control: an occupancy (state)
+        and Last Update unchanged (since PR #89: Last Update too). Control: an occupancy (state)
         change DOES count, so the check has teeth.
   LU    a tracker's Last Update is shown again after an HA restart, before it reports
         (was `unknown` until the next report).

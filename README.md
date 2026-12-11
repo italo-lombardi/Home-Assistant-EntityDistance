@@ -335,7 +335,7 @@ The speed is the change of the pair distance over the time between real fixes. T
 eta_minutes = current_distance_m / closing_speed_m/s / 60
 ```
 
-**Only populated when direction is Approaching and closing speed is at least 1 km/h**; below that (walking-pace GPS jitter) ETA is `unknown` while Approach Speed still shows the value. `None` on the first update, when stationary, or when diverging. Assumes constant speed — no traffic or route awareness. Values are capped at 1440 minutes (24 h), so a flat 1440 means "1 day or more" rather than a real estimate. The sensor also exposes an `eta_status` attribute (`approaching` / `not_approaching` / `stationary`) so a card can show why there is no ETA.
+**Only populated when direction is Approaching and closing speed is at least 1 km/h**; below that (walking-pace GPS jitter) ETA is `unknown` while Approach Speed still shows the value. `None` on the first update, when stationary, or when diverging. Assumes constant speed — no traffic or route awareness. Values are capped at 1440 minutes (24 h), so a flat 1440 means "1 day or more" rather than a real estimate. The sensor also exposes an `eta_status` attribute (`approaching` / `not_approaching` / `stationary`) so a card can show why there is no ETA (`approaching` with no ETA means the approach is below 1 km/h or its speed is not yet known).
 
 ### Proximity Duration
 

@@ -1,83 +1,33 @@
 # Changelog
 
-## [0.5.0] - 2026-12-09
+## [0.5.0] - 2026-12-11
 
-> **Behaviour changes to check your automations against:** GPS Speed values change (Companion m/s is now converted to km/h; other sources are auto-detected, `unknown` until learned). Pair binary sensors go `unavailable` (not `unknown`) after the grace window. New pairs get English entity ids regardless of HA language (existing entities are untouched). **Requires Home Assistant 2026.8 or newer** (users on 2026.3-2026.7 must update Home Assistant first; this folds in the never-released 0.4.9).
+> **Breaking:** requires **Home Assistant 2026.8+**. GPS Speed is now km/h (Companion m/s converted; other sources auto-detected, `unknown` until learned). Pair binary sensors go `unavailable` (not `unknown`) after the grace window. New pairs get English entity ids in every language.
 
 ### Added
 
-- Direction, Approach Speed and ETA now work when one side is home via a presence scanner (WiFi/BT): the scanner side is treated as a fixed point.
-- Pair and avatar cards show a neutral "No signal" badge (instead of "Not in Proximity") when the in-proximity sensor is unavailable; the group card shows it when every pair lost signal.
+- Direction, Approach Speed and ETA work when one side is home via a WiFi/BT scanner.
+- Cards show a "No signal" badge when a pair loses signal.
 
 ### Changed
 
-- **Update Count Last N min and Reliable use a sliding window** instead of a fixed 30-minute one: the count decays as updates age out, and Reliable goes off only when fewer than *Updates required for reliability* remain.
-- **GPS Speed is now in km/h**: Companion (`mobile_app`) m/s values are converted, and other sources (GPSLogger, Traccar, ...) are auto-detected and read `unknown` until the unit is learned (again after each restart). Only km/h and m/s are detected (knots/mph are not guessed), and a tracker reporting less often than every 15 min or rarely moving 200 m between reports may stay `unknown`. Values above 1000 km/h are dropped. Speed bands in your automations may need adjusting.
-- **Pair binary sensors go `unavailable` after the grace window**, together with the numeric sensors, instead of `unknown`. Match `unavailable` (or `not is_state(..., ['on','off'])`); Same Zone and the group Any/All In Proximity sensors are unchanged.
-- New entities get English entity ids in every language so the cards find them. Existing entities keep their ids; rename them to the English suffixes (or re-add the integration) if your cards found nothing.
-- **Minimum Home Assistant version is 2026.8** (`hacs.json` and the README badge), the first release whose device registry accepts `via_device_id`.
-- The speed filter now also covers pairs with a real zone (for example person to `zone.home`); a person home via a scanner (no GPS) is still excluded.
-- Options help texts match the behaviour (the option is now labelled *Updates required for reliability*; reliability is a plain update count, over-limit fixes count as signal loss, sensors go `unavailable` after grace), in all 28 translations.
+- Update Count and Reliable use a sliding 30-min window.
+- The speed filter also covers person-to-zone pairs.
+- Option help texts match the behaviour, in all 28 languages.
 
 ### Fixed
 
-#### Speed, ETA and direction
+- **Speed / ETA:** no more spikes after a silent phone, a stale cloud re-send, sparse fixes or a long outage; no ETA below 1 km/h; no false direction from a scanner-home side.
+- **Restart:** Last Update is restored; stale values are not shown as current; counters and today totals stay correct across restarts, midnight and resync holds.
+- **Zones:** a zone's Update Count and Last Update follow only occupancy changes (no boot burst).
+- **Startup:** no `entity not found` warning when another integration loads after this one.
+- **Cards:** no stale JS after an update; pairs without signal stay listed; display units, accented names and avatar/editor options fixed.
+- Migration from v0.1.x, orphan cleanup and `via_device_id` (needed for HA 2027.12).
 
-- ETA is `unknown` below 1 km/h approach speed instead of a long, noisy estimate from walking-pace GPS jitter (observed 56 min at 0.2 km/h); Approach Speed still shows the value.
-- Approach Speed / ETA spikes after one phone was silent (for example 332 km/h for a real 26 km/h): the interval is now measured from that device's own previous report, with the *Wait before reacting* delay compensated and zone sides left out.
-- The first fix after a restart no longer yields a speed/ETA when the other device seeded its baseline (Direction still shows); lower *Max speed (km/h)* to turn single bursty-fix readings into `unknown`.
-- A cloud tracker re-sending its old position no longer restarts the speed clock, so the next real move is not divided by minutes (233 km/h for 14 km/h); it still counts for Last Update and Update Count.
-- The speed filter no longer rejects real moves after sparse GPS fixes (60 km/h read as 1200 km/h; a false reject also closed an open proximity session and blanked direction, speed and ETA), a real teleport right after a timer tick is now filtered, and a rejected position is re-checked on the next tick.
-- Speed unit auto-detection now works for trackers reporting more often than every 30 s (Traccar, OwnTracks, GPSLogger).
-- After a long outage (for example phone off overnight) the old direction baseline is dropped, so the first fix no longer gives a bogus speed, an ETA pinned at 1440 min or an instant direction.
-- A scanner-home side during a resync hold no longer produces a false approaching/diverging, speed or ETA on the next GPS fix; when a side switches between GPS and scanner the baseline restarts and Direction is `unknown` for that one update.
-- Last Update is no longer bumped when a GPS silence/resync hold expires; it only shows real device updates.
+### Docs and CI
 
-#### Availability, restart and counters
-
-- No `entity not found` warning at startup when another integration creates a tracked entity after Entity Distance loads (for example a car tracker); it is logged at debug until Home Assistant is running.
-- Last Update survives a restart: a device that has not reported since the restart shows its last pre-restart time instead of `unknown` (for example a car that only reports at drive end).
-- A zone side's Update Count no longer jumps by ~40 at boot, and its Last Update no longer moves without an occupancy change: attribute-only writes to a zone (HA re-adds every tracker to `zone.home` one by one) are ignored for both.
-- After a restart, values older than the grace window are no longer shown as current: the store keeps when each pair's values were last valid, so repeated restarts cannot extend them. Counters are still restored, and older stores load as before.
-- Last Seen Together `apart_duration_s` now reports the real time apart once grace expires instead of staying at 0.0.
-- Today Proximity Time and the Today Zone Time sensors reset at midnight even while the pair is unavailable, no longer over-count by one tick when proximity starts, and no longer lose time after a resync hold.
-- Orphan cleanup no longer deletes the storage recovery backups of live entries.
-- v0.1.x migration: an unusable v1 entry stays unmigrated instead of loading empty, adding the same entities again is rejected as already configured, and the Refresh Location button is no longer orphaned or duplicated as `_2`.
-- Pair devices set `via_device_id` as a `DeviceInfo` keyword (the old item assignment stops working in Home Assistant 2027.12).
-
-#### Cards
-
-- Cards no longer stay on stale JavaScript after an update with the same version: the auto-registered resource URL carries a hash of the card files and existing resources are updated on the next start. Only `/entity_distance/<card>.js` resources are managed, never HACS or `/local/` ones.
-- Cards still list a pair that lost signal, because they discover pairs through the Settings sensor; the group card also no longer stays empty after a restart or stalls for entities paired with many others.
-- Cards follow the sensor's display unit (ft, mi, mph and every other unit HA offers) and convert duration sensors (s, ms, min, h, d, w) correctly.
-- Pair card diagnostics match columns by owner name, so accents and punctuation (`Jean-Luc`, `Zoë`) no longer swap a person's GPS values.
-- Avatar card says "Diverging speed" and shows the picture (not initials) without `entity_a` / `entity_b` in the config; the editor's "None (show initials)" works and changing the pair clears stale entity overrides.
-- Editors show default-on options as checked; group card no longer shows `unavailable` as a zone label, a "NaN m" edge label or a stale graph; zone names are shown as is; the pair card hides empty stat boxes; the card picker preview works with no pairs.
-- A card installation failure is logged as a warning and no longer fails the config entry; card versions and the README resource URLs now match the manifest.
-
-#### Translations and docs
-
-- Proximity Tracking Started and Proximity Rate are translated in Danish, Spanish, Italian, Norwegian, Dutch, Polish, Portuguese and Swedish; `strings.json` gained the missing *Reset Proximity Duration* name and a correct `already_configured` text.
-- AUTOMATION_EXAMPLES: fixed a non-existent ETA entity id, swapped above/below, an invalid group id and a misdescribed time condition; example 8 now uses the elevation difference sensor.
-
-### Docs
-
-- README, info.md, AUTOMATION_EXAMPLES.md and SECURITY.md brought in line with the code (direction, Approach Speed, ETA cap, reliability, filters, signal-loss sensors, entity counts, card options, supported versions).
-- Distance, altitude and speed thresholds apply to the sensor's display unit (US customary shows ft/mi/mph); examples show how to compare in metres.
-- Update Count and Last Update count any state or attribute update (for example battery), except for a zone, which counts only occupancy changes; `person.*` sensors follow only the person entity; *Wait before reacting* only merges bursts.
-- GPS Speed / Heading show `0` when the tracker reports zero and are `unknown` only when not reported; a zone side's GPS Accuracy is `unknown`.
-- HA downtime after a restart is credited to the current zone bucket; Android ellipsoid altitude can differ from iOS by tens of metres, so Same Altitude between them may be wrong.
-- Cards: tapping a node opens more-info, card text is English-only, and a second entry for the same pair gets `_2` ids the cards cannot discover.
-
-### Removed
-
-- Unused translation and icon entries for the GPS Accuracy, Last Update, Update Count and State sensors (their names are fixed English, so nothing changes in the UI).
-
-### CI and tests
-
-- CI runs the suite against the newest and the minimum (2026.8) Home Assistant, avoids duplicate runs and pins `ruff` in `requirements_lint.txt`; the card JS test step fails when it matches no files.
-- The release workflow refuses to publish on a tag/manifest mismatch, red CI or a missing changelog entry.
-- Test and smoke-script hardening (shutdown, `unique_id` contract, card/entity cross-check, translation sync); no runtime change.
+- README, examples and translations brought in line with the code.
+- CI tests the newest and the minimum Home Assistant; a release requires green CI and a changelog entry.
 
 ## [0.4.8] - 2026-11-13
 

@@ -1408,6 +1408,17 @@ class TestEtaSensorExtra:
         sensor = _make_extra_sensor(EtaSensor, ps)
         assert sensor.extra_state_attributes["eta_status"] == "approaching"
 
+    def test_eta_status_approaching_below_eta_floor(self):
+        from custom_components.entity_distance.sensor import EtaSensor
+
+        ps = PairState(entity_a_id="person.a", entity_b_id="person.b")
+        ps.eta_minutes = None
+        ps.direction = "approaching"
+        ps.data_valid = True
+        sensor = _make_extra_sensor(EtaSensor, ps)
+        assert sensor.native_value is None
+        assert sensor.extra_state_attributes["eta_status"] == "approaching"
+
     def test_eta_status_stationary(self):
         from custom_components.entity_distance.sensor import EtaSensor
 

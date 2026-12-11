@@ -23,6 +23,7 @@
 
 #### Speed, ETA and direction
 
+- ETA is `unknown` below 1 km/h approach speed instead of a long, noisy estimate from walking-pace GPS jitter (observed 56 min at 0.2 km/h); Approach Speed still shows the value.
 - Approach Speed / ETA spikes after one phone was silent (for example 332 km/h for a real 26 km/h): the interval is now measured from that device's own previous report, with the *Wait before reacting* delay compensated and zone sides left out.
 - The first fix after a restart no longer yields a speed/ETA when the other device seeded its baseline (Direction still shows); lower *Max speed (km/h)* to turn single bursty-fix readings into `unknown`.
 - A cloud tracker re-sending its old position no longer restarts the speed clock, so the next real move is not divided by minutes (233 km/h for 14 km/h); it still counts for Last Update and Update Count.
@@ -34,8 +35,9 @@
 
 #### Availability, restart and counters
 
+- No `entity not found` warning at startup when another integration creates a tracked entity after Entity Distance loads (for example a car tracker); it is logged at debug until Home Assistant is running.
 - Last Update survives a restart: a device that has not reported since the restart shows its last pre-restart time instead of `unknown` (for example a car that only reports at drive end).
-- A zone side's Update Count no longer jumps by ~40 at boot: attribute-only writes to a zone (HA re-adds every tracker to `zone.home` one by one) are not counted; only occupancy changes are.
+- A zone side's Update Count no longer jumps by ~40 at boot, and its Last Update no longer moves without an occupancy change: attribute-only writes to a zone (HA re-adds every tracker to `zone.home` one by one) are ignored for both.
 - After a restart, values older than the grace window are no longer shown as current: the store keeps when each pair's values were last valid, so repeated restarts cannot extend them. Counters are still restored, and older stores load as before.
 - Last Seen Together `apart_duration_s` now reports the real time apart once grace expires instead of staying at 0.0.
 - Today Proximity Time and the Today Zone Time sensors reset at midnight even while the pair is unavailable, no longer over-count by one tick when proximity starts, and no longer lose time after a resync hold.
@@ -62,7 +64,7 @@
 
 - README, info.md, AUTOMATION_EXAMPLES.md and SECURITY.md brought in line with the code (direction, Approach Speed, ETA cap, reliability, filters, signal-loss sensors, entity counts, card options, supported versions).
 - Distance, altitude and speed thresholds apply to the sensor's display unit (US customary shows ft/mi/mph); examples show how to compare in metres.
-- Update Count and Last Update count any state or attribute update (for example battery), except a zone's Update Count, which counts only occupancy changes; `person.*` sensors follow only the person entity; *Wait before reacting* only merges bursts.
+- Update Count and Last Update count any state or attribute update (for example battery), except for a zone, which counts only occupancy changes; `person.*` sensors follow only the person entity; *Wait before reacting* only merges bursts.
 - GPS Speed / Heading show `0` when the tracker reports zero and are `unknown` only when not reported; a zone side's GPS Accuracy is `unknown`.
 - HA downtime after a restart is credited to the current zone bucket; Android ellipsoid altitude can differ from iOS by tens of metres, so Same Altitude between them may be wrong.
 - Cards: tapping a node opens more-info, card text is English-only, and a second entry for the same pair gets `_2` ids the cards cannot discover.

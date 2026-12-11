@@ -153,7 +153,7 @@ Each configured group creates one HA device (the group) with per-pair sub-device
 | Direction | Approaching / Diverging / Stationary | `enum` |
 | Direction Level | Numeric direction: -1 approaching, 0 stationary, 1 diverging | — |
 | Approach Speed | Convergence or separation rate in km/h (`sensor.<pair>_approach_speed`); the cards label it "Diverging speed" when the pair is separating. See [Approach Speed](#approach-speed) | `speed` |
-| Estimated Arrival Time | Minutes until together (only when approaching) | `duration` |
+| Estimated Arrival Time | Minutes until together (only when approaching at 1 km/h or more) | `duration` |
 | GPS Accuracy (Name A) | GPS fix accuracy of entity A in meters | `distance` |
 | GPS Accuracy (Name B) | GPS fix accuracy of entity B in meters | `distance` |
 | GPS Speed (Name A) | GPS-reported ground speed of entity A in km/h (unit auto-detected, see below). Shows `0` when the tracker reports zero speed; `unknown` when the tracker does not provide speed, or the unit is not yet known | `speed` |
@@ -165,8 +165,8 @@ Each configured group creates one HA device (the group) with per-pair sub-device
 | Altitude (Name A) | Altitude of entity A in metres. Read from source device tracker for `person.*` entities | — |
 | Altitude (Name B) | Altitude of entity B in metres | — |
 | Elevation Difference | Signed altitude difference B−A in metres. Positive = B is higher. Includes `altitude_a_m`, `altitude_b_m`, and `altitude_threshold_m` attributes | — |
-| Last Update (Name A) | Timestamp of the last state or attribute update received from entity A (any update counts, including attribute-only ones such as battery level) | `timestamp` |
-| Last Update (Name B) | Timestamp of the last state or attribute update received from entity B (any update counts, including attribute-only ones such as battery level) | `timestamp` |
+| Last Update (Name A) | Timestamp of the last state or attribute update received from entity A (any update counts, including attribute-only ones such as battery level; for a zone, only occupancy changes) | `timestamp` |
+| Last Update (Name B) | Timestamp of the last state or attribute update received from entity B (any update counts, including attribute-only ones such as battery level; for a zone, only occupancy changes) | `timestamp` |
 | Update Count Last N min (Name A) | State or attribute updates received in the last N minutes (sliding window, N = 30 by default) for entity A — not only position changes; `unknown`/`unavailable` do not count. For a zone, only occupancy (state) changes count | — |
 | Update Count Last N min (Name B) | State or attribute updates received in the last N minutes (sliding window) for entity B — not only position changes; `unknown`/`unavailable` do not count. For a zone, only occupancy (state) changes count | — |
 | State (Name A) | State of entity A (e.g. home, not_home, zone name). `unavailable` once the pair is invalid and outside the display grace window. See [State](#state-entity-a--b) | — |
@@ -335,7 +335,7 @@ The speed is the change of the pair distance over the time between real fixes. T
 eta_minutes = current_distance_m / closing_speed_m/s / 60
 ```
 
-**Only populated when direction is Approaching and closing speed > 0.** `None` on the first update, when stationary, or when diverging. Assumes constant speed — no traffic or route awareness. Values are capped at 1440 minutes (24 h), so a flat 1440 means "1 day or more" rather than a real estimate. The sensor also exposes an `eta_status` attribute (`approaching` / `not_approaching` / `stationary`) so a card can show why there is no ETA.
+**Only populated when direction is Approaching and closing speed is at least 1 km/h**; below that (walking-pace GPS jitter) ETA is `unknown` while Approach Speed still shows the value. `None` on the first update, when stationary, or when diverging. Assumes constant speed — no traffic or route awareness. Values are capped at 1440 minutes (24 h), so a flat 1440 means "1 day or more" rather than a real estimate. The sensor also exposes an `eta_status` attribute (`approaching` / `not_approaching` / `stationary`) so a card can show why there is no ETA (`approaching` with no ETA means the approach is below 1 km/h or its speed is not yet known).
 
 ### Proximity Duration
 
@@ -349,7 +349,7 @@ On each update, `elapsed = now − prev_calc_time` is added to the matching buck
 
 Sliding-window counter. It is the number of updates for that entity that arrived in the last 30 minutes (1800 s); each update stops counting exactly 30 minutes after it arrived, so the value falls one by one as old updates age out (it also decays on the 1-minute refresh when no new update arrives) and never resets to 0 at a window boundary. Any state or attribute update of the tracker counts (attribute-only updates such as battery level included), `unknown`/`unavailable` do not; for a zone, only occupancy changes count. Reliable therefore measures that the device is actively reporting, not that every update carried a new position. Reliable is ON when both entities have at least the configured number of updates in the last 30 minutes (zones always pass).
 
-For `person.*` entities, Last Update, Update Count and Reliable follow only changes of the **person entity's own** state or attributes, not of its underlying device tracker. A stationary phone can therefore show an old Last Update and Reliable `off` without any fault. Zone entities do emit state changes (when their occupancy changes), so a zone side's Update Count and Last Update are populated. A zone's Update Count counts only occupancy changes, not attribute-only writes (at boot HA re-adds every tracker to `zone.home` one by one), while its Last Update still moves on every write. The zone side is still treated as always reliable.
+For `person.*` entities, Last Update, Update Count and Reliable follow only changes of the **person entity's own** state or attributes, not of its underlying device tracker. A stationary phone can therefore show an old Last Update and Reliable `off` without any fault. Zone entities do emit state changes (when their occupancy changes), so a zone side's Update Count and Last Update are populated. A zone's Update Count and Last Update follow only occupancy changes, not attribute-only writes (at boot HA re-adds every tracker to `zone.home` one by one). The zone side is still treated as always reliable.
 
 ### In Proximity (Binary Sensor)
 

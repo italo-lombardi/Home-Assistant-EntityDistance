@@ -61,6 +61,8 @@ CONFIDENT_MOVE_FACTOR = 4.0
 # direction and does NOT advance the baseline, so the interval accumulates until the next
 # fix spans a meaningful window.
 DIRECTION_MIN_INTERVAL_S = 5.0
+# Approach speed below which ETA is unknown (walking-pace GPS jitter, not a real approach).
+ETA_MIN_SPEED_KMH = 1.0
 
 # Minimum elapsed seconds between _calc_pair calls to credit zone/proximity buckets.
 # Guards against rapid-fire recalculates (real GPS bursts or debounce=0 back-to-back

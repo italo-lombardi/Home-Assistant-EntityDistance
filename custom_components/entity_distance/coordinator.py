@@ -10,7 +10,7 @@ from homeassistant.const import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
 )
-from homeassistant.core import HomeAssistant, State, callback
+from homeassistant.core import CoreState, HomeAssistant, State, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.event import (
@@ -69,6 +69,7 @@ from .const import (
     DIRECTION_MIN_INTERVAL_S,
     DIRECTION_STATIONARY,
     DOMAIN,
+    ETA_MIN_SPEED_KMH,
     MAX_TRACKER_SPEED_KMH,
     MIN_CALC_ELAPSED_S,
     STATIONARY_THRESHOLD_FACTOR,
@@ -578,13 +579,14 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         is_valid_arrival = new_state_str not in (None, STATE_UNAVAILABLE, STATE_UNKNOWN)
         # A zone is a fixed point: attribute-only writes (HA re-adds every tracker to
         # zone.home's device_trackers list one by one at boot, ~40 writes) are not
-        # updates. Only occupancy (state) changes count toward Update Count.
-        if (
-            is_valid_arrival
-            and entity_id.startswith("zone.")
+        # updates. Only occupancy (state) changes move its Last Update and Update Count.
+        # The pair is still recalculated (an edited zone moves its coordinates).
+        zone_attr_only = (
+            entity_id.startswith("zone.")
             and old_state is not None
             and old_state.state == new_state_str
-        ):
+        )
+        if zone_attr_only:
             is_valid_arrival = False
         # Mark last_update and bump update counter for all pairs involving this
         # entity (O(1) via reverse index). Counters track valid raw arrivals,
@@ -603,7 +605,8 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     ps.prev_update_a = ps.last_pos_update_a
                 if is_fix:
                     ps.last_pos_update_a = now
-                ps.last_update_a = now
+                if not zone_attr_only:
+                    ps.last_update_a = now
                 if is_valid_arrival:
                     ps.updates_a.append(now)
                     count_in_window(ps.updates_a, now, self._updates_window_s)
@@ -612,7 +615,8 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     ps.prev_update_b = ps.last_pos_update_b
                 if is_fix:
                     ps.last_pos_update_b = now
-                ps.last_update_b = now
+                if not zone_attr_only:
+                    ps.last_update_b = now
                 if is_valid_arrival:
                     ps.updates_b.append(now)
                     count_in_window(ps.updates_b, now, self._updates_window_s)
@@ -800,7 +804,14 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             return ps
 
         if state_a is None or state_b is None:
-            _LOGGER.warning("entity_distance: pair (%s, %s) — entity not found", entity_a, entity_b)
+            # Before HA is running, another integration may not have created its entity
+            # yet (e.g. a car tracker loading after us): expected, so only debug.
+            _LOGGER.log(
+                logging.WARNING if self.hass.state is CoreState.running else logging.DEBUG,
+                "entity_distance: pair (%s, %s) — entity not found",
+                entity_a,
+                entity_b,
+            )
             return _invalidate("entity_not_found")
 
         if state_a.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) or state_b.state in (
@@ -1106,7 +1117,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 elif not _speed_unknown:
                     _adjusted_delta_m = max(0.0, abs(delta_m) - _tick_noise_budget)
                     closing_speed_kmh = _adjusted_delta_m / delta_s * 3.6
-                    if direction == DIRECTION_APPROACHING and closing_speed_kmh > 0:
+                    # Below walking pace the ETA is GPS jitter divided by ~0 (observed
+                    # 56 min at 0.2 km/h): leave it unknown. Approach Speed still shows.
+                    if (
+                        direction == DIRECTION_APPROACHING
+                        and closing_speed_kmh >= ETA_MIN_SPEED_KMH
+                    ):
                         closing_speed_m_per_s = closing_speed_kmh / 3.6
                         eta_minutes = dist_m / closing_speed_m_per_s / 60
                         eta_minutes = min(eta_minutes, 1440.0)

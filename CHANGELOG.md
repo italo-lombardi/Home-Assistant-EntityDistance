@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.1] - 2026-12-11
+
+### Fixed
+
+- **Zones:** home/zone updates that don't move the zone (occupancy or attribute-only changes) no longer reset direction or skew the next speed reading.
+- **Missed updates:** with debounce 0, an update arriving while the state was being saved is no longer held until the next update or minute tick.
+- **Proximity Duration:** no longer goes backwards across a restart (the time together before the restart was dropped).
+
 ## [0.5.0] - 2026-12-11
 
 > **Breaking:** requires **Home Assistant 2026.8+**. GPS Speed is now km/h (Companion m/s converted; other sources auto-detected, `unknown` until learned). Pair binary sensors go `unavailable` (not `unknown`) after the grace window. New pairs get English entity ids in every language.

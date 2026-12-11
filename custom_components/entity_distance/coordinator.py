@@ -88,8 +88,11 @@ def _same_position(old_state: State | None, new_state: State | None) -> bool:
     """True when both states carry numeric, exactly equal latitude/longitude and equal state.
 
     Anything else (missing/non-numeric coordinates, no old state) is a normal fix.
+    A zone's state is its occupancy count, not a position: only its coordinates count.
     """
-    if old_state is None or new_state is None or old_state.state != new_state.state:
+    if old_state is None or new_state is None:
+        return False
+    if old_state.state != new_state.state and not new_state.entity_id.startswith("zone."):
         return False
     for key in ("latitude", "longitude"):
         old, new = old_state.attributes.get(key), new_state.attributes.get(key)
@@ -674,6 +677,15 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         )
         self.async_set_updated_data(group)
         await self._async_save_state()
+        # An update that arrived during the save above is lost otherwise: the Debouncer
+        # drops a timer that fires while this call still holds its lock (always the case
+        # with debounce 0), so it would wait for the next state change or 1-min tick
+        # (observed 14 s stale distance at a zone exit). Re-arm it for the pending batch.
+        # A timer armed mid-save may still be due: it would fire while the lock is
+        # held and clear the request, so cancel it and arm a fresh one.
+        if self._pending_updates and self._debouncer is not None:
+            self._debouncer.async_cancel()
+            await self._debouncer.async_call()
 
     def _speed_kmh(
         self,
@@ -953,10 +965,19 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # A fixed scanner zone-fallback side cannot have moved, so its keepalive is not a fix:
         # with exactly one such side only the other (GPS) side counts (else delta=0 -> false
         # stationary + baseline/hysteresis reset). Both-GPS and both-fallback keep old rule.
+        # A real zone.* side is a fixed point too: its occupancy changes and attribute-only
+        # writes are not position fixes, so they must not re-run direction or re-stamp the
+        # speed baseline (observed: a zone.home write gave a false stationary and a bogus
+        # 7.6 km/h on the next real fix). An edited zone moves its coordinates (a real fix).
+        _reported = {
+            e
+            for e, st in ((entity_a, state_a), (entity_b, state_b))
+            if e in pending and (e in fixes or not _is_zone(st))
+        }
         if zone_fallback_a != zone_fallback_b:
-            has_new_fix = (entity_b if zone_fallback_a else entity_a) in pending
+            has_new_fix = (entity_b if zone_fallback_a else entity_a) in _reported
         else:
-            has_new_fix = bool(pending & {entity_a, entity_b})
+            has_new_fix = bool(_reported)
         # F5: True once a real-fix delta spanned a physically meaningful interval
         # (>= DIRECTION_MIN_INTERVAL_S). Stays False on the first-ever fix (no baseline)
         # and on a too-short rapid-fix pair — both leave direction held and the baseline
@@ -1565,10 +1586,6 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # which would drop the segment and lose credit on the next EXIT).
             if ps.proximity and ps.proximity_since is not None:
                 ps.proximity_since = now
-            # The load path re-anchors a restart gap on prev_calc_time and folds
-            # it back into proximity_duration_s; re-stamp it so a restart right
-            # after a reset does not resurrect the time we just zeroed.
-            ps.prev_calc_time = now
         # Persist immediately so the zeroed total survives a restart, then push
         # the new values to the sensors without running a full recalculate tick.
         await self._async_save_state()
@@ -1661,16 +1678,22 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 if proximity_since_str:
                     ps.proximity_since = datetime.fromisoformat(proximity_since_str)
                     ps.proximity = True
-                    # Anchor on prev_calc_time so same-day restarts don't double-count
-                    # time already reflected in the stored proximity_duration_s.
+                    # Today's counters were accumulated tick by tick up to prev_calc_time,
+                    # so only the restart gap after it is new for them.
                     prev_calc_time_str = blob.get("prev_calc_time")
                     gap_anchor = (
                         datetime.fromisoformat(prev_calc_time_str)
                         if prev_calc_time_str
                         else ps.proximity_since
                     )
-                    gap_s = max(0.0, (now_load - gap_anchor).total_seconds())
-                    ps.proximity_duration_s += gap_s
+                    # proximity_duration_s is only committed at exit / midnight / hold
+                    # recovery (each moves proximity_since), so the open session since
+                    # proximity_since is not in it yet: credit all of it, not only the
+                    # restart gap (that lost the session so far, and the displayed total
+                    # went backwards across a restart).
+                    ps.proximity_duration_s += max(
+                        0.0, (now_load - ps.proximity_since).total_seconds()
+                    )
                     # Split at midnight: only post-midnight portion belongs to today.
                     # Route through UTC to avoid DST boundary errors.
                     midnight = now_load.replace(hour=0, minute=0, second=0, microsecond=0)

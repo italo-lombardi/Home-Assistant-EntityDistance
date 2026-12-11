@@ -1810,8 +1810,9 @@ class TestLoadStateLastBucketCredit:
 
         k = pair_key("person.alice", "person.bob")
         ps = coord._pair_states[k]
-        # 30 min gap (14:30→15:00) credited to proximity_duration_s
-        assert ps.proximity_duration_s == pytest.approx(1800.0 + 1800.0, abs=2.0)
+        # The open session (14:00→15:00) is not in the committed duration yet (commits
+        # always move proximity_since), so all of it is credited on load.
+        assert ps.proximity_duration_s == pytest.approx(1800.0 + 3600.0, abs=2.0)
         # same 30 min credited to today's zone seconds
         assert ps.today_zone_seconds.get("very_near", 0.0) == pytest.approx(
             1800.0 + 1800.0, abs=2.0
@@ -1980,8 +1981,10 @@ class TestReg1PrevCalcTimeAnchor:
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
         coord._pair_states = {pair_key("person.alice", "person.bob"): _fresh_pair()}
 
-        # proximity_since = 10:00, prev_calc_time = 11:30 (1.5h gap in stored duration)
-        # Restart at 12:00 → gap should be 30min (12:00 - 11:30), not 2h (12:00 - 10:00)
+        # proximity_since = 10:00, prev_calc_time = 11:30. The committed duration never
+        # includes the open session (every commit moves proximity_since), so restart at
+        # 12:00 credits 10:00→12:00 to the duration; today's counters (accumulated per
+        # tick up to prev_calc_time) only get the 30 min gap.
         stored = {
             "person.alice__person.bob": {
                 "today_reset_date": "2024-06-01",
@@ -2008,9 +2011,10 @@ class TestReg1PrevCalcTimeAnchor:
 
         k = pair_key("person.alice", "person.bob")
         ps = coord._pair_states[k]
-        # gap = 12:00 - 11:30 = 1800s → total = 5400 + 1800 = 7200
-        assert ps.proximity_duration_s == pytest.approx(5400.0 + 1800.0, abs=2.0)
-        # If anchored on proximity_since (10:00) it would be 5400 + 7200 = 12600 — wrong
+        # Open session 10:00→12:00 = 7200 s on top of the committed 5400 s. Crediting only
+        # the 30 min gap lost the session so far (the shown total went backwards).
+        assert ps.proximity_duration_s == pytest.approx(5400.0 + 7200.0, abs=2.0)
+        assert ps.today_proximity_seconds == pytest.approx(5400.0 + 1800.0, abs=2.0)
 
 
 class TestReg3CrossMidnightZoneSeconds:

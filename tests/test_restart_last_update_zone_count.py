@@ -82,11 +82,21 @@ class TestZoneAttributeOnlyNotCounted:
         for _ in range(37):  # boot: device_trackers re-added one by one
             self._arrive(coord, "zone.home", "3", "3")
         assert _count(ps, side, T0) == 0
-        assert getattr(ps, f"last_update_{side}") == T0  # Last Update still moves
+        assert getattr(ps, f"last_update_{side}") is None  # Last Update does not move either
+        assert coord._pending_updates == {"zone.home"}  # but the pair is still recalculated
         self._arrive(coord, "zone.home", "3", "2")
         self._arrive(coord, "zone.home", None, "2")
         self._arrive(coord, "zone.home", "unavailable", "2")
         assert _count(ps, side, T0) == 3
+        assert getattr(ps, f"last_update_{side}") == T0
+
+    def test_zone_on_side_a_attribute_only_ignored(self):
+        coord = _coord(entities=["zone.home", "zone.work"])
+        ps = coord._pair_states[pair_key("zone.home", "zone.work")]
+        assert ps.entity_a_id == "zone.home"
+        self._arrive(coord, "zone.home", "1", "1")
+        assert ps.last_update_a is None
+        assert _count(ps, "a", T0) == 0
 
     def test_person_attribute_only_still_counts(self):
         coord = _coord(entities=["person.alice", "zone.home"])

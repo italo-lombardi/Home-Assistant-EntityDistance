@@ -3,7 +3,7 @@
 
   ZONE  attribute-only writes to zone.home (state unchanged, as HA does at boot when it
         re-adds every tracker to device_trackers) leave the zone side's Update Count
-        unchanged while its Last Update still moves. Control: an occupancy (state)
+        and Last Update unchanged (since PR #88: Last Update too). Control: an occupancy (state)
         change DOES count, so the check has teeth.
   LU    a tracker's Last Update is shown again after an HA restart, before it reports
         (was `unknown` until the next report).
@@ -63,7 +63,7 @@ def prime(zone: Entry) -> None:
             num(count) == c0,
             f"{c0} -> {num(count)}",
         )
-        check("zone Last Update still moves", value(last) != lu0, f"{lu0} -> {value(last)}")
+        check("zone Last Update unchanged too", value(last) == lu0, f"{lu0} -> {value(last)}")
 
         section("ZONE control: an occupancy change counts")
         _write_zone(str(int(orig["state"]) + 1), orig["attributes"])
@@ -71,6 +71,7 @@ def prime(zone: Entry) -> None:
         check(
             "zone Update Count +1 on a state change", num(count) == c0 + 1, f"{c0} -> {num(count)}"
         )
+        check("zone Last Update moves on a state change", value(last) != lu0, value(last))
     finally:
         _write_zone(orig["state"], orig["attributes"])
 

@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+import importlib.util
 import itertools
+import sys
 from unittest.mock import MagicMock
 
 from homeassistant.config_entries import ConfigEntry
 import pytest
+
+# The minimum-HA CI leg runs on pytest-homeassistant-custom-component (pytest-homeassistant
+# has no release before HA 2026.11), so alias its helpers to the pytest_homeassistant name.
+if importlib.util.find_spec("pytest_homeassistant") is None:
+    import pytest_homeassistant_custom_component as _phcc
+    import pytest_homeassistant_custom_component.common as _phcc_common
+
+    sys.modules["pytest_homeassistant"] = _phcc
+    sys.modules["pytest_homeassistant.common"] = _phcc_common
 
 from custom_components.entity_distance.models import GroupData, PairState, pair_key
 

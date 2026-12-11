@@ -600,13 +600,14 @@ Contributions welcome!
 
 ### Development Setup
 
-Requires Python 3.14+ (the test dependency, `pytest-homeassistant-custom-component`, requires it).
+Requires Python 3.14.2+ (the test dependency, `pytest-homeassistant`, requires it). Do not install it alongside the retired `pytest-homeassistant-custom-component`.
 
 ```bash
 git clone https://github.com/italo-lombardi/Home-Assistant-EntityDistance.git
-python -m venv venv
-source venv/bin/activate
-pip install -r requirements_test.txt
+cd Home-Assistant-EntityDistance
+uv venv .venv -p 3.14
+uv pip install --python .venv/bin/python -r requirements_test.txt
+source .venv/bin/activate
 ```
 
 ### Running Tests

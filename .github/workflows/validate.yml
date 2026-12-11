@@ -56,11 +56,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Newest PHACC (pinned in requirements_test.txt): tracks the latest HA it supports,
-          # so the HA 2026.11+ dataclass DeviceInfo is covered as soon as PHACC ships it.
+          # pytest-homeassistant (pinned in requirements_test.txt) is the official test package;
+          # its version equals the HA release it pins (2026.12.2).
           - name: latest HA
             install: -r requirements_test.txt
           # PHACC 0.13.357 pins homeassistant==2026.8.3: the minimum HA in hacs.json (2026.8.0).
+          # pytest-homeassistant has no release that old, so this leg keeps PHACC (installed
+          # alone, never alongside pytest-homeassistant); tests/conftest.py aliases the import.
           - name: minimum HA 2026.8
             install: pytest-homeassistant-custom-component==0.13.357
     steps:

@@ -496,7 +496,7 @@ class TestEntitiesResolution:
     """Coordinator wires _entities from config entry data correctly."""
 
     async def test_entities_from_data(self, hass):
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         from custom_components.entity_distance.const import DOMAIN
         from custom_components.entity_distance.coordinator import EntityDistanceCoordinator
@@ -509,7 +509,7 @@ class TestEntitiesResolution:
         assert coord.entities == ["person.alice", "person.bob"]
 
     async def test_entities_empty_when_key_missing(self, hass):
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         from custom_components.entity_distance.const import DOMAIN
         from custom_components.entity_distance.coordinator import EntityDistanceCoordinator
@@ -520,7 +520,7 @@ class TestEntitiesResolution:
         assert coord.entities == []
 
     async def test_entities_is_copy_not_original(self, hass):
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         from custom_components.entity_distance.const import DOMAIN
         from custom_components.entity_distance.coordinator import EntityDistanceCoordinator
@@ -1468,7 +1468,7 @@ class TestUnrecognisedProximityZone:
     """Coordinator warns and defaults to very_near on invalid proximity_zone."""
 
     async def test_invalid_zone_logs_warning_and_defaults(self, hass, caplog):
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         from custom_components.entity_distance.const import (
             BUCKET_VERY_NEAR,
@@ -1508,7 +1508,7 @@ class TestCoordinatorInit:
     """Cover EntityDistanceCoordinator.__init__ (lines 145-194)."""
 
     async def test_constructor_two_entities(self, hass):
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         from custom_components.entity_distance.const import DOMAIN
         from custom_components.entity_distance.coordinator import (
@@ -1537,7 +1537,7 @@ class TestCoordinatorInit:
         assert coord._debouncer is None
 
     async def test_constructor_three_entities_builds_pairs(self, hass):
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         from custom_components.entity_distance.const import DOMAIN
         from custom_components.entity_distance.coordinator import (
@@ -1564,7 +1564,7 @@ class TestCoordinatorInit:
         assert len(coord._pair_states) == 3  # C(3,2) = 3 pairs
 
     async def test_constructor_uses_options_over_data(self, hass):
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         from custom_components.entity_distance.const import DOMAIN
         from custom_components.entity_distance.coordinator import (
@@ -1601,7 +1601,7 @@ class TestCoordinatorLifecycle:
     """Cover async_setup, async_unload, _async_tick, _async_state_changed."""
 
     def _make_coord(self, hass, entities=None):
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         from custom_components.entity_distance.const import DOMAIN
         from custom_components.entity_distance.coordinator import (
@@ -1709,7 +1709,7 @@ class TestCoordinatorLifecycle:
 
         from homeassistant.const import EVENT_HOMEASSISTANT_STOP
         from homeassistant.util import dt as dt_util
-        from pytest_homeassistant_custom_component.common import async_fire_time_changed
+        from pytest_homeassistant.common import async_fire_time_changed
 
         coord = self._make_coord(hass)
         coord._debounce_s = 5.0
@@ -2363,7 +2363,7 @@ class TestIsWithinGrace:
 class TestStrictExitThreshold:
     async def test_exit_threshold_equals_entry_threshold(self, hass):
         """_exit_threshold_m == _entry_threshold_m for each proximity zone via real __init__."""
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         from custom_components.entity_distance.const import DOMAIN
         from custom_components.entity_distance.coordinator import EntityDistanceCoordinator
@@ -2676,7 +2676,7 @@ class TestGraceWindowConfig:
 
     async def test_default_grace_window(self, hass):
         """No grace_window_s in config → defaults to 900."""
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         from custom_components.entity_distance.const import DEFAULT_GRACE_WINDOW_S, DOMAIN
         from custom_components.entity_distance.coordinator import EntityDistanceCoordinator
@@ -2701,7 +2701,7 @@ class TestGraceWindowConfig:
 
     async def test_custom_grace_window(self, hass):
         """grace_window_s=120 in config → stored on coordinator."""
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         from custom_components.entity_distance.const import DOMAIN
         from custom_components.entity_distance.coordinator import EntityDistanceCoordinator

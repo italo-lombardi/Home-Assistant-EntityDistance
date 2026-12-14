@@ -7,9 +7,10 @@
 - **Restart:** a pair no longer goes unavailable for hours after a restart when a device's first move is large (e.g. a flight landing).
 - **Restart speed:** the first move after a restart shows Approach Speed / ETA as unknown instead of a made-up value (e.g. 815 km/h with a 1-min ETA right after a landing).
 - **Today times:** zone times no longer lose ~1 min to Today Unaccounted on every resync hold when not in proximity, and a hold across midnight no longer adds to the previous day.
-- **Direction:** no longer drops to Stationary while driving or walking — e.g. when only the other person's phone reports, with frequent GPS fixes, with sparse low-accuracy fixes, or with trackers that send fixes in quick bursts.
+- **Direction:** no longer drops to Stationary while driving or walking — e.g. when only the other person's phone reports, with frequent GPS fixes, with sparse low-accuracy fixes (including slow walkers at ~3 km/h with a fix per minute), or with trackers that send fixes in quick bursts.
 - **Direction after restart:** a small GPS jitter no longer confirms the restored Approaching/Diverging (e.g. a parked phone showing Approaching at 1.5 km/h).
 - **Approach Speed / ETA:** no longer read far too low (a 30 km/h drive showed ~2 km/h).
+- **Approach Speed / ETA with debounce:** a steady speed no longer alternates between too high and too low when debounce is set (a 100 km/h drive with debounce 5 s showed 74 / 158 km/h), a still partner's update no longer stretches the mover's interval, and when both people move the speed no longer reads up to 2x too high (90 + 50 km/h showed 173 km/h and could trip Max speed).
 
 ### Changed
 

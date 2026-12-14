@@ -130,6 +130,11 @@ class PairState:
     # spans the true inter-fix interval. Transient — not persisted; reset on restart.
     last_fix_distance_m: float | None = None
     last_fix_time: datetime | None = None
+    # Each side's (lat, lon, last position arrival) in that baseline: the move is timed by
+    # the side that made it, over its own interval. Transient.
+    last_fix_sides: (
+        tuple[tuple[float, float, datetime | None], tuple[float, float, datetime | None]] | None
+    ) = None
     # Which sides were scanner zone-fallbacks (zone-centre coordinates) when the baseline
     # above was taken. A switch between GPS and zone-centre coordinates looks like a
     # teleport, so a flag change drops the baseline instead of producing a direction.

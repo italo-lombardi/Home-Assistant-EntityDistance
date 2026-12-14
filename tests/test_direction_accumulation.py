@@ -275,6 +275,35 @@ class TestSlowSparseLowAccuracy:
         ps = await _step(coord, P, 1030.0, t0 + timedelta(seconds=120), acc=50)
         assert ps.direction == "stationary"  # 30 m over 120 s: below half the threshold
 
+    async def test_3kmh_walker_at_acc65_with_60s_fixes_stays_approaching(self):
+        # Parks the car (30 km/h, committed approaching), then walks on at 3 km/h: 50 m per
+        # 60 s fix vs a 130 m threshold (acc 65), above the walking floor but below half the
+        # threshold. A delta in the committed direction within 3 of the walker's own fix
+        # intervals keeps accumulating instead of committing stationary on every fix.
+        coord, t0 = await _seed(north_m=3000.0, acc=65)
+        ps, at, pos = await _drive_in(coord, t0, 3000.0, 250.0, 30, 4, acc=65)
+        assert ps.direction == "approaching"
+        events = [(60 * i, P, pos - 50.0 * i, 65) for i in range(1, 16)]
+        seen = [(ps.direction, ps.closing_speed_kmh) async for _, ps in _replay(coord, at, events)]
+        assert {d for d, _ in seen} == {"approaching"}
+        assert all(v == pytest.approx(3.0, rel=0.05) for _, v in seen[2:])
+
+    async def test_parked_noise_after_arrival_shows_no_eta(self):
+        # Arrives (30 km/h, 30 s fixes, acc 65), then parks: noise creeping towards the
+        # partner (same sign as the committed direction) for 4 min, then 1 h of random
+        # jitter. The same-sign rule above needs the walker's own cadence: without that
+        # bound the creep held Approaching with the 30 km/h ETA for 3.5 min.
+        rng = random.Random(4)
+        coord, t0 = await _seed(north_m=1300.0, acc=65)
+        ps, at, pos = await _drive_in(coord, t0, 1300.0, 250.0, 30, 4, acc=65)
+        assert ps.eta_minutes is not None
+        creep = [-30, -45, -50, -60, -55, -60, -60, -60]
+        events = [(30 * i, P, pos + o, 65) for i, o in enumerate(creep, 1)]
+        events += [(240 + 30 * i, P, pos + rng.gauss(0, 20), 65) for i in range(1, 121)]
+        seen = [(t, ps.direction, ps.eta_minutes) async for t, ps in _replay(coord, at, events)]
+        assert [t for t, _, eta in seen if eta is not None and t > 60] == []
+        assert {d for t, d, _ in seen if t > 60} == {"stationary"}
+
 
 class TestRestoredDirectionNeedsConfirmation:
     async def test_marginal_fix_after_restart_does_not_confirm_restored_direction(self):

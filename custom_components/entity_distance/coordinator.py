@@ -945,8 +945,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             ),
             default=now,
         )
-        # Previous arrival of each pending GPS-moving side. A zone side's previous update is its last occupancy change,
-        # possibly hours old, and says nothing about how long the moving device was silent.
+        # Previous arrival of each pending GPS-moving side. A zone side's previous update is
+        # its last occupancy change, possibly hours old, and says nothing about how long the
+        # moving device was silent.
         # A side with no position fix since boot (prev_update is transient) has been silent at
         # least since Entity Distance started listening: measure it from then. Measured from
         # the other device's last move instead, a flight landing looked impossible and the
@@ -1052,9 +1053,67 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # is re-stamped by a fix of EITHER device. A device silent for minutes whose
             # first fix follows the other one's ~0-delta fix would otherwise carry its whole
             # gap's displacement over a few seconds (observed 332 km/h for a real 26 km/h).
-            # Same per-device silence correction as the K12 speed filter above: measure from
-            # the older of the baseline and the pending device's previous arrival.
-            delta_s = max(0.0, (_fix_t - min([ps.last_fix_time, *_prev_arrivals])).total_seconds())
+            # So the move is timed by the GPS side whose own new position changes the distance
+            # most, from ITS fix in the baseline to ITS latest fix. A batch's newest arrival or
+            # the oldest previous one (the K12 rule) mistimed mixed batches (debounce > 0): a
+            # still partner's fix stretched a walker's 30 s to 60 s, a chatty partner's fix
+            # 25 s after a sparse mover's stretched the mover's 60 s to 85 s.
+            # The biggest mover's interval is used, or the other side's when longer and its
+            # own move is also significant (>= half the biggest and above its GPS accuracy):
+            # when both move the delta holds both moves, and the chatty side's short interval
+            # over-read the closing speed up to 2x (90 + 50 km/h read as 173 and tripped a
+            # 150 km/h max speed). The accuracy floor keeps a parked partner's GPS noise from
+            # stretching a walker's 5 s step to the partner's 60 s.
+            _base = ps.last_fix_sides
+            _sides = (
+                [
+                    (abs(ha_distance(*pa, *pb) - ps.last_fix_distance_m), t1, t0, pu, acc or 0.0)
+                    for e, pa, pb, t1, t0, pu, acc, fixed in (
+                        (
+                            entity_a,
+                            (lat_a, lon_a),
+                            _base[1][:2],
+                            ps.last_pos_update_a,
+                            _base[0][2],
+                            ps.prev_update_a,
+                            acc_a,
+                            is_zone_a or zone_fallback_a,
+                        ),
+                        (
+                            entity_b,
+                            _base[0][:2],
+                            (lat_b, lon_b),
+                            ps.last_pos_update_b,
+                            _base[1][2],
+                            ps.prev_update_b,
+                            acc_b,
+                            is_zone_b or zone_fallback_b,
+                        ),
+                    )
+                    if e in fixes and not fixed and t1 is not None
+                ]
+                if _base is not None
+                else []
+            )
+            # The timing side's own fix interval; 0 when unknown (no sides, or the side's
+            # first fix since a restart), which turns the C rule below off for that fix.
+            _own_s = 0.0
+            if _sides:
+                _top = max(x[0] for x in _sides)
+
+                def _span(t1: datetime, t0: datetime | None) -> float:
+                    return (t1 - (t0 or self._listen_since or ps.last_fix_time)).total_seconds()
+
+                _, _t1, _t0, _pu, _ = max(
+                    (x for x in _sides if x[0] == _top or (x[0] >= _top / 2 and x[0] >= x[4])),
+                    key=lambda x: _span(x[1], x[2]),
+                )
+                delta_s = _span(_t1, _t0)
+                _own_s = (_t1 - (_pu or _t1)).total_seconds()
+            else:
+                # No GPS side has a new position (same-position re-send, edited zone).
+                delta_s = (_fix_t - min([ps.last_fix_time, *_prev_arrivals])).total_seconds()
+            delta_s = max(0.0, delta_s)
             # First fix of a device after a restart (prev_update is transient) while the
             # OTHER device already seeded the baseline: its silence is unknown, so the
             # displacement cannot be turned into a speed. Direction stays; speed/ETA unknown.
@@ -1167,17 +1226,24 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 # half the threshold or the walking floor (15 m / 54 s), whichever is larger:
                 # a slow sparse low-accuracy walker (84 m per 60 s fix vs a 100 m threshold)
                 # otherwise committed stationary on every fix and never accumulated. The half
-                # threshold keeps parked acc-65 noise from delaying stop detection. A fix from
-                # only the still side holds while the mover's last fix is younger than 3x the
-                # interval of the crossing that made it the mover (capped): else every
-                # still-partner fix wiped a sparse mover's first marginal move.
+                # threshold keeps parked acc-65 noise from delaying stop detection, but not for
+                # a delta in the committed direction spanning under 3 of the mover's own fix
+                # intervals: a 3 km/h walker on acc 50 (~50 m per 60 s fix, thr/2 = 25-65 m)
+                # otherwise read stationary on most fixes; chatty fixes keep the fast stop. A
+                # fix from only the still side holds while the mover's last fix is younger
+                # than 3x the interval of the crossing that made it the mover (capped): else
+                # every still-partner fix wiped a sparse mover's first marginal move.
                 elif abs(delta_m) < _stationary_threshold and (
                     hold_just_expired
                     or (
                         delta_s >= STATIONARY_CONFIRM_S
                         and abs(delta_m)
                         < max(
-                            _stationary_threshold / 2,
+                            0.0
+                            if ps.direction
+                            == (DIRECTION_APPROACHING if delta_m < 0 else DIRECTION_DIVERGING)
+                            and delta_s < 3 * _own_s
+                            else _stationary_threshold / 2,
                             STATIONARY_THRESHOLD_MIN_M * delta_s / STATIONARY_CONFIRM_S,
                         )
                         and (
@@ -1314,6 +1380,10 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         if (has_new_fix and (_fix_interval_ok or _seed_baseline)) or hold_just_expired:
             ps.last_fix_distance_m = dist_m
             ps.last_fix_time = _fix_t
+            ps.last_fix_sides = (
+                (lat_a, lon_a, ps.last_pos_update_a),
+                (lat_b, lon_b, ps.last_pos_update_b),
+            )
         # Write direction/speed on exactly the ticks that carry a real verdict:
         #   - direction is not None: a meaningful compute happened (a real fix on an interval
         #     >= DIRECTION_MIN_INTERVAL_S that is not a held verdict; a good-interval
@@ -1499,6 +1569,10 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     # baseline. Mirrors the prev_* advance above.
                     ps.last_fix_distance_m = dist_m
                     ps.last_fix_time = _fix_t
+                    ps.last_fix_sides = (
+                        (lat_a, lon_a, ps.last_pos_update_a),
+                        (lat_b, lon_b, ps.last_pos_update_b),
+                    )
                 return ps
             # Hold expired — credit elapsed proximity time if session still open,
             # then advance proximity_since to now (fresh session start post-hold).

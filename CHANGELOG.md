@@ -10,7 +10,7 @@
 - **Direction:** no longer drops to Stationary while driving or walking — e.g. when only the other person's phone reports, with frequent GPS fixes on good accuracy, with sparse low-accuracy fixes (including slow walkers at ~3 km/h with a fix per minute), or with trackers that send fixes in quick bursts.
 - **Direction after restart:** a small GPS jitter no longer confirms the restored Approaching/Diverging (e.g. a parked phone showing Approaching at 1.5 km/h).
 - **Approach Speed / ETA:** no longer read far too low (a 30 km/h drive showed ~2 km/h).
-- **Approach Speed / ETA with debounce:** a steady speed no longer alternates between too high and too low when debounce is set (a 100 km/h drive with debounce 5 s showed 74 / 158 km/h), a still partner's update or GPS noise no longer stretches the mover's interval, and when both people move the speed is their true closing rate (90 + 50 km/h could show 173 km/h and trip Max speed).
+- **Approach Speed / ETA with debounce:** a steady speed no longer alternates between too high and too low when debounce is set (a 100 km/h drive with debounce 5 s showed 74 / 158 km/h), a still partner's update or GPS noise no longer stretches the mover's interval, and when both people move the speed is their true closing rate (90 + 50 km/h could show 173 km/h and trip Max speed); a parked phone reporting every 1–2 s no longer swings a walker's speed (3 km/h showed 0–7 km/h), a 1–2 s tracker is no longer read too slow (an approach at 50 km/h could show diverging 10 km/h), and Approach Speed / ETA show `unknown` instead of a wrong-sign value when the phones' intervals are very different (approaching 30 km/h, ETA 122 min was shown while separating at 30 km/h).
 
 ### Changed
 

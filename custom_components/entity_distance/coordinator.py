@@ -1063,9 +1063,11 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # short interval (90 + 50 km/h read 173 and tripped a 150 km/h max speed), and a
             # parked partner's GPS noise spread over its 60 s no longer stretches a walker's
             # 5 s step. The side with the fastest rate times the verdict window.
+            # A move within the side's GPS accuracy (noise) is spread over at least the
+            # verdict window: a chatty parked partner's 1-2 s jitter swung a walker 0-7 km/h.
             _base = ps.last_fix_sides
-            # (rate m/s, own move m, span s, t1, t0, prev_update, accuracy, entity) per GPS
-            # side with a fix newer than the baseline's.
+            # (rate m/s, own move m, span s, t1, t0, prev_update, accuracy, entity, moved) per
+            # GPS side with a fix newer than the baseline's.
             _rates: list[tuple] = []
             if _base is not None:
                 for e, pa, pb, t1, t0, pu, acc, fixed in (
@@ -1096,14 +1098,17 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                         continue
                     move = ha_distance(*pa, *pb) - ps.last_fix_distance_m
                     span = (t1 - (t0 or self._listen_since or ps.last_fix_time)).total_seconds()
+                    moved = abs(move) >= (STATIONARY_THRESHOLD_MIN_M if acc is None else acc)
                     rate = move / max(span, DIRECTION_MIN_INTERVAL_S)
-                    _rates.append((rate, move, span, t1, t0, pu, acc, e))
+                    _rates.append((rate, move, span, t1, t0, pu, acc, e, moved))
             # The timing side's own fix interval; 0 when unknown (no sides, or the side's
             # first fix since a restart), which turns the C rule below off for that fix.
             _own_s = 0.0
-            # The window comes from a side reporting now: a silent side's short last span
-            # would keep it under DIRECTION_MIN_INTERVAL_S and never let it grow.
-            _dom = max((x for x in _rates if x[7] in fixes), key=lambda x: abs(x[0]), default=None)
+            # The window comes from a side reporting now (a silent side's short last span
+            # would keep it under DIRECTION_MIN_INTERVAL_S and never let it grow); one that
+            # moved beyond its accuracy first, so a chatty partner's jitter does not time it.
+            _now = [x for x in _rates if x[7] in fixes]
+            _dom = max(_now, key=lambda x: (x[8], abs(x[0])), default=None)
             if _dom is not None:
                 delta_s = _dom[2]
                 _own_s = (_dom[3] - (_dom[5] or _dom[3])).total_seconds()
@@ -1141,14 +1146,19 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # and (crucially) do NOT advance last_fix_* below, so the interval ACCUMULATES
             # until the next fix spans a physically meaningful window. Mirrors the sub-5s
             # floor the K12 speed/teleport filter above already applies.
-            _fix_interval_ok = delta_s >= DIRECTION_MIN_INTERVAL_S
+            # Every side that moved in this batch must span it too: a 1-2 s tracker's step
+            # waits for its interval to grow instead of being divided by a 5 s floor.
+            _fix_interval_ok = delta_s >= DIRECTION_MIN_INTERVAL_S and all(
+                x[2] >= DIRECTION_MIN_INTERVAL_S for x in _now if x[8]
+            )
 
             if _fix_interval_ok:
                 # Sum of the reporting sides' own rates (see _rates), plus any part of the
                 # delta they do not explain (a side outside this batch, e.g. a stale
                 # pre-flight position) over the window, so the teleport cap still sees it.
                 _rate_ms = (
-                    sum(x[0] for x in _rates) + (delta_m - sum(x[1] for x in _rates)) / delta_s
+                    sum(x[0] if x[8] else x[1] / max(x[2], delta_s) for x in _rates)
+                    + (delta_m - sum(x[1] for x in _rates)) / delta_s
                 )
                 implied_speed_kmh = abs(_rate_ms) * 3.6
                 # ponytail: closing_speed uses distance-delta, not GPS speed+heading
@@ -1235,13 +1245,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     # skipped the still-partner hold). Held sides are not credited: a parked
                     # partner's slow GPS drift often exceeds its accuracy.
                     ps.direction_movers = frozenset(
-                        x[7]
-                        for x in _rates
-                        if x[7] in fixes
-                        and (
-                            x is _dom
-                            or abs(x[1]) >= (STATIONARY_THRESHOLD_MIN_M if x[6] is None else x[6])
-                        )
+                        x[7] for x in _rates if x[7] in fixes and (x is _dom or x[8])
                     ) or frozenset(_reported)
                     ps.direction_mover_window_s = delta_s
                 # Stationary needs a baseline >= STATIONARY_CONFIRM_S old and a delta below
@@ -1332,7 +1336,11 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 # the delta a long enough window to be meaningful.
                 if direction == DIRECTION_STATIONARY:
                     closing_speed_kmh = 0.0
-                elif not _speed_unknown:
+                # Direction is the measured distance change; the rate can disagree when the
+                # sides' fix intervals differ (a sparse walker's whole approach against a
+                # chatty driver's 5 s retreat read "approaching 30 km/h" while separating at
+                # 30). Then the speed is not known for this fix.
+                elif not _speed_unknown and (direction == DIRECTION_APPROACHING) == (_rate_ms < 0):
                     closing_speed_kmh = abs(_rate_ms) * 3.6
                     # Below walking pace the ETA is GPS jitter divided by ~0 (observed
                     # 56 min at 0.2 km/h): leave it unknown. Approach Speed still shows.

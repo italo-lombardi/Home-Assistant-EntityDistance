@@ -215,3 +215,58 @@ async def test_still_partner_in_movers_batch_does_not_end_walk(hass, freezer, de
     )
     dirs = [d for d, _ in rec[400:]]
     assert "stationary" not in dirs, dirs.count("stationary")
+
+
+async def test_rate_against_distance_change_leaves_speed_unknown(hass, freezer):
+    # Walker approaches 6 km/h with a fix every 120 s; the partner drives away 36 km/h with
+    # a fix every 5 s: they separate at 30 km/h. On a walker fix the distance change holds
+    # its whole 120 s approach but only 5 s of the drive: "approaching", while the rate says
+    # separating. It read "approaching 30 km/h, ETA 122 min".
+    rec = await _record(
+        hass,
+        freezer,
+        lambda t: 5000 - 6 / 3.6 * t,
+        lambda t: -36 / 3.6 * t,
+        set(range(1, 600, 120)),
+        set(range(3, 600, 5)),
+    )
+    bad = [(i, d, s) for i, (d, s) in enumerate(rec) if i >= 130 and d == "approaching" and s]
+    assert not bad, bad
+    assert any(d == "diverging" and s >= 25 for d, s in rec[130:])
+
+
+async def test_fast_tracker_step_not_divided_by_floor(hass, freezer):
+    # A 1-2 s tracker's step waits for its interval to reach 5 s: dividing a 2 s step by the
+    # 5 s floor read an approach at 50 km/h (100 toward, partner 50 away) as diverging 10.
+    rec = await _record(
+        hass,
+        freezer,
+        lambda t: 20000 - 100 / 3.6 * t,
+        lambda t: -50 / 3.6 * t,
+        set(range(1, 400, 2)),
+        set(range(3, 400, 10)),
+        debounce_s=0,
+    )
+    tail = rec[60:]
+    assert all(d == "approaching" for d, _ in tail), sorted({d for d, _ in tail})
+    assert min(s for _, s in tail) >= 45, min(s for _, s in tail)
+
+
+async def test_chatty_parked_partner_noise_does_not_swing_walker_speed(hass, freezer):
+    # Walker 3 km/h with a fix every 200 s; the parked partner reports every 2 s with +-10 m
+    # noise (acc 20). Its jitter over 2 s got its own rate: the walker read 0.05-7 km/h.
+    rng = random.Random(4)
+    noise = [rng.uniform(-10, 10) for _ in range(1400)]
+    rec = await _record(
+        hass,
+        freezer,
+        lambda t: 5000 - 3 / 3.6 * t,
+        lambda t: noise[t],
+        set(range(1, 1300, 200)),
+        set(range(2, 1300, 2)),
+        dur=1300,
+        acc_q=20,
+    )
+    speeds = [s for d, s in rec if d == "approaching" and s is not None]
+    assert speeds, sorted({d for d, _ in rec})
+    assert all(2.4 <= s <= 3.6 for s in speeds), (min(speeds), max(speeds))

@@ -32,6 +32,7 @@ from smoke_v053 import (
     value,
     wait_for,
 )
+from smoke_v055 import kmh
 
 ZONE = "zone.home"
 _STEP = 0.0009  # ~100 m of latitude
@@ -91,9 +92,9 @@ def test_zone_write(zone: Entry, orig_zone: dict) -> None:
 
     time.sleep(5)
     inject(ALICE, near + 2 * _STEP, lon)
-    bound = 100 / (time.time() - t2) * 3.6 * 1.25  # noise budget only lowers it
+    bound = 100 / (time.time() - t2) * 3.6 * 1.25  # raw rate; 1.25 = timing slack
     got = wait_for(lambda: (num(speed) or 0) > 0 and value(direction) == "diverging", settle + 10)
-    s = num(speed)
+    s = kmh(speed)
     check("next Alice fix still diverging", got, value(direction))
     check(f"speed sane (0 < v <= {bound:.1f} km/h)", s is not None and 0 < s <= bound, s)
 

@@ -84,6 +84,30 @@ class TestBootSilenceSpeedFilter:
         assert ps.closing_speed_kmh is None
         assert ps.eta_minutes is None
 
+    async def test_rejected_first_fix_after_boot_leaves_next_fix_speed_unknown(self):
+        # Dercy's first fix after landing is coarse and rejected (accuracy filter, pair
+        # kept in grace); her next good fix was still timed from the boot anchor and read
+        # 872 km/h with a 2-min ETA. Its baseline stamp predates her first fix: unknown.
+        coord = _coord([P, Q], resync_silence_s=0.0, max_speed_kmh=1000.0)
+        coord._max_accuracy_m = 200.0
+        boot = _t("20:54:33.600000")
+        coord._listen_since = boot
+        coord.states[P] = _gps(P, *DUBLIN)
+        coord.states[Q] = _gps(Q, *FARO)
+        await _recalc(coord, boot + timedelta(seconds=60))
+        for i in range(1, 130):  # Italo at home, re-fixing every minute (~1 m jitter)
+            at = boot + timedelta(minutes=1 + i)
+            _arrive(coord, _gps(P, DUBLIN[0] + (i % 2) * 1e-5, DUBLIN[1]), at)
+            await _recalc(coord, at)
+        land = boot + timedelta(minutes=131)
+        _arrive(coord, _gps(Q, DUBLIN[0] + 0.27, DUBLIN[1], acc=1000), land)
+        ps = (await _recalc(coord, land))[K]
+        assert ps.last_error.startswith("accuracy_filter")
+        _arrive(coord, _gps(Q, DUBLIN[0] + 0.26, DUBLIN[1]), land + timedelta(seconds=60))
+        ps = (await _recalc(coord, land + timedelta(seconds=60)))[K]
+        assert ps.data_valid
+        assert ps.closing_speed_kmh is None and ps.eta_minutes is None
+
     async def test_listen_since_none_keeps_old_behaviour(self):
         coord = _coord([P, Q])
         assert coord._listen_since is None  # class default before setup

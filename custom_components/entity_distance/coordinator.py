@@ -1058,58 +1058,51 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # the oldest previous one (the K12 rule) mistimed mixed batches (debounce > 0): a
             # still partner's fix stretched a walker's 30 s to 60 s, a chatty partner's fix
             # 25 s after a sparse mover's stretched the mover's 60 s to 85 s.
-            # The biggest mover's interval is used, or the other side's when longer and its
-            # own move is also significant (>= half the biggest and above its GPS accuracy):
-            # when both move the delta holds both moves, and the chatty side's short interval
-            # over-read the closing speed up to 2x (90 + 50 km/h read as 173 and tripped a
-            # 150 km/h max speed). The accuracy floor keeps a parked partner's GPS noise from
-            # stretching a walker's 5 s step to the partner's 60 s.
+            # Each GPS side's share of the change is divided by ITS OWN interval and the
+            # rates are added: both moving no longer divides both moves by the chatty side's
+            # short interval (90 + 50 km/h read 173 and tripped a 150 km/h max speed), and a
+            # parked partner's GPS noise spread over its 60 s no longer stretches a walker's
+            # 5 s step. The side with the fastest rate times the verdict window.
             _base = ps.last_fix_sides
-            _sides = (
-                [
-                    (abs(ha_distance(*pa, *pb) - ps.last_fix_distance_m), t1, t0, pu, acc or 0.0)
-                    for e, pa, pb, t1, t0, pu, acc, fixed in (
-                        (
-                            entity_a,
-                            (lat_a, lon_a),
-                            _base[1][:2],
-                            ps.last_pos_update_a,
-                            _base[0][2],
-                            ps.prev_update_a,
-                            acc_a,
-                            is_zone_a or zone_fallback_a,
-                        ),
-                        (
-                            entity_b,
-                            _base[0][:2],
-                            (lat_b, lon_b),
-                            ps.last_pos_update_b,
-                            _base[1][2],
-                            ps.prev_update_b,
-                            acc_b,
-                            is_zone_b or zone_fallback_b,
-                        ),
-                    )
-                    if e in fixes and not fixed and t1 is not None
-                ]
-                if _base is not None
-                else []
-            )
+            # (rate m/s, own move m, span s, t1, t0, prev_update, accuracy, entity) per GPS
+            # side reporting in this batch.
+            _rates: list[tuple] = []
+            if _base is not None:
+                for e, pa, pb, t1, t0, pu, acc, fixed in (
+                    (
+                        entity_a,
+                        (lat_a, lon_a),
+                        _base[1][:2],
+                        ps.last_pos_update_a,
+                        _base[0][2],
+                        ps.prev_update_a,
+                        acc_a,
+                        is_zone_a or zone_fallback_a,
+                    ),
+                    (
+                        entity_b,
+                        _base[0][:2],
+                        (lat_b, lon_b),
+                        ps.last_pos_update_b,
+                        _base[1][2],
+                        ps.prev_update_b,
+                        acc_b,
+                        is_zone_b or zone_fallback_b,
+                    ),
+                ):
+                    if e not in fixes or fixed or t1 is None:
+                        continue
+                    move = ha_distance(*pa, *pb) - ps.last_fix_distance_m
+                    span = (t1 - (t0 or self._listen_since or ps.last_fix_time)).total_seconds()
+                    rate = move / max(span, DIRECTION_MIN_INTERVAL_S)
+                    _rates.append((rate, move, span, t1, t0, pu, acc or 0.0, e))
             # The timing side's own fix interval; 0 when unknown (no sides, or the side's
             # first fix since a restart), which turns the C rule below off for that fix.
             _own_s = 0.0
-            if _sides:
-                _top = max(x[0] for x in _sides)
-
-                def _span(t1: datetime, t0: datetime | None) -> float:
-                    return (t1 - (t0 or self._listen_since or ps.last_fix_time)).total_seconds()
-
-                _, _t1, _t0, _pu, _ = max(
-                    (x for x in _sides if x[0] == _top or (x[0] >= _top / 2 and x[0] >= x[4])),
-                    key=lambda x: _span(x[1], x[2]),
-                )
-                delta_s = _span(_t1, _t0)
-                _own_s = (_t1 - (_pu or _t1)).total_seconds()
+            _dom = max(_rates, key=lambda x: abs(x[0]), default=None)
+            if _dom is not None:
+                delta_s = _dom[2]
+                _own_s = (_dom[3] - (_dom[5] or _dom[3])).total_seconds()
             else:
                 # No GPS side has a new position (same-position re-send, edited zone).
                 delta_s = (_fix_t - min([ps.last_fix_time, *_prev_arrivals])).total_seconds()
@@ -1130,6 +1123,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     (ps.prev_update_b, entity_b, is_zone_b, ps.last_update_a, is_zone_a),
                 )
             )
+            # A side whose baseline stamp predates its first fix since boot (that first fix
+            # was rejected, e.g. by the accuracy filter) is also measured from the boot
+            # anchor: 872 km/h with a 2-min ETA after a landing.
+            _speed_unknown = _speed_unknown or (
+                self._listen_since is not None and any(x[4] is None for x in _rates)
+            )
 
             # F5: ignore a too-short real-fix interval. Two genuine fixes a second or two
             # apart (rapid trackers / debounce=0) usually carry a GPS position jump that,
@@ -1141,7 +1140,13 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             _fix_interval_ok = delta_s >= DIRECTION_MIN_INTERVAL_S
 
             if _fix_interval_ok:
-                implied_speed_kmh = abs(delta_m / delta_s) * 3.6
+                # Sum of the reporting sides' own rates (see _rates), plus any part of the
+                # delta they do not explain (a side outside this batch, e.g. a stale
+                # pre-flight position) over the window, so the teleport cap still sees it.
+                _rate_ms = (
+                    sum(x[0] for x in _rates) + (delta_m - sum(x[1] for x in _rates)) / delta_s
+                )
+                implied_speed_kmh = abs(_rate_ms) * 3.6
                 # ponytail: closing_speed uses distance-delta, not GPS speed+heading
                 # vector projection. Vector approach needs tick-1 GPS speed/heading
                 # (absent when stationary or missing on many trackers) plus fallback
@@ -1220,7 +1225,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     )
                 ):
                     direction = DIRECTION_APPROACHING if delta_m < 0 else DIRECTION_DIVERGING
-                    ps.direction_movers = frozenset(_reported)
+                    # Movers: the fastest side plus any side whose own move beats its GPS
+                    # accuracy; a parked partner's noise fix in the same batch is not one
+                    # (its next fix alone then skipped the still-partner hold).
+                    ps.direction_movers = frozenset(
+                        x[7] for x in _rates if x is _dom or abs(x[1]) >= x[6]
+                    ) or frozenset(_reported)
                     ps.direction_mover_window_s = delta_s
                 # Stationary needs a baseline >= STATIONARY_CONFIRM_S old and a delta below
                 # half the threshold or the walking floor (15 m / 54 s), whichever is larger:
@@ -1311,7 +1321,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 if direction == DIRECTION_STATIONARY:
                     closing_speed_kmh = 0.0
                 elif not _speed_unknown:
-                    closing_speed_kmh = abs(delta_m) / delta_s * 3.6
+                    closing_speed_kmh = abs(_rate_ms) * 3.6
                     # Below walking pace the ETA is GPS jitter divided by ~0 (observed
                     # 56 min at 0.2 km/h): leave it unknown. Approach Speed still shows.
                     if (

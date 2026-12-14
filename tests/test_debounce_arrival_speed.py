@@ -24,13 +24,15 @@ P, Q = "person.mover", "person.home"
 _M = 1 / 111_195  # degrees of latitude per metre
 
 
-def _set(hass, e, north_m, lon=-0.1):
+def _set(hass, e, north_m, lon=-0.1, acc=10):
     hass.states.async_set(
-        e, "not_home", {"latitude": 51.5 + north_m * _M, "longitude": lon, "gps_accuracy": 10}
+        e, "not_home", {"latitude": 51.5 + north_m * _M, "longitude": lon, "gps_accuracy": acc}
     )
 
 
-async def _record(hass, freezer, pos_p, pos_q, fix_p, fix_q, debounce_s=5, dur=600):
+async def _record(
+    hass, freezer, pos_p, pos_q, fix_p, fix_q, debounce_s=5, dur=600, acc_p=10, max_speed=1000
+):
     """Real Debouncer + listener: P and Q (north metres at second t, `pos_q` may also return
     (north, lon)) re-fix at the given seconds. Returns (direction, speed) each second."""
     entry = MockConfigEntry(
@@ -39,7 +41,7 @@ async def _record(hass, freezer, pos_p, pos_q, fix_p, fix_q, debounce_s=5, dur=6
             "entities": [P, Q],
             "debounce_s": debounce_s,
             "max_accuracy_m": 200,
-            "max_speed_kmh": 1000,
+            "max_speed_kmh": max_speed,
             "resync_silence_s": 0,
             "resync_hold_s": 60,
             "min_updates_reliable": 1,
@@ -55,7 +57,7 @@ async def _record(hass, freezer, pos_p, pos_q, fix_p, fix_q, debounce_s=5, dur=6
         _set(hass, Q, *(q if isinstance(q, tuple) else (q,)))
 
     _q(0)
-    _set(hass, P, pos_p(0))
+    _set(hass, P, pos_p(0), acc=acc_p)
     # The Debouncer's cooldown runs on the loop clock: make it follow the frozen wall clock.
     clock = [hass.loop.time()]
     rec = []
@@ -67,7 +69,7 @@ async def _record(hass, freezer, pos_p, pos_q, fix_p, fix_q, debounce_s=5, dur=6
         await coord.async_setup()
         for i in range(1, dur):
             if i in fix_p:
-                _set(hass, P, pos_p(i))
+                _set(hass, P, pos_p(i), acc=acc_p)
             if i in fix_q:
                 _q(i)
             await hass.async_block_till_done()
@@ -147,3 +149,55 @@ async def test_parked_partner_noise_does_not_stretch_walker_interval(hass, freez
     )
     dirs = [d for d, _ in rec[90:]]
     assert dirs.count("approaching") / len(dirs) > 0.97, dirs
+
+
+async def test_unequal_two_movers_not_over_read(hass, freezer):
+    # 50 km/h fixing every 10 s closing on a 4 km/h walker fixing every 60 s (true 54):
+    # dividing the walker's 67 m by the car's 10 s read 74 km/h. Each side's share is
+    # divided by its own interval.
+    rec = await _record(
+        hass,
+        freezer,
+        lambda t: 10000 - 50 / 3.6 * t,
+        lambda t: 4 / 3.6 * t,
+        set(range(1, 700, 10)),
+        set(range(3, 700, 60)),
+        dur=700,
+    )
+    got = [s for d, s in rec[60:] if d == "approaching" and s]
+    assert got, rec
+    assert max(got) <= 54 * 1.05, max(got)
+
+
+async def test_two_movers_do_not_trip_max_speed(hass, freezer):
+    # 90 + 50 km/h (true 140) with a 150 km/h max speed: no batch reads over it, so
+    # Direction never drops to unknown from a false teleport reject.
+    rec = await _record(
+        hass,
+        freezer,
+        lambda t: 30000 - 90 / 3.6 * t,
+        lambda t: 50 / 3.6 * t,
+        set(range(1, 600, 6)),
+        set(range(3, 600, 10)),
+        max_speed=150,
+    )
+    assert all(d == "approaching" for d, _ in rec[60:]), rec
+
+
+async def test_still_partner_in_movers_batch_does_not_end_walk(hass, freezer):
+    # Walker (acc 20) every 90 s at 4 km/h, still partner every 40 s: when both fix in
+    # one batch the partner was marked a mover, so its next fix alone skipped the
+    # still-partner hold and committed stationary (~30% of the walk).
+    rec = await _record(
+        hass,
+        freezer,
+        lambda t: 5000 - 4 / 3.6 * t,
+        lambda t: (t % 7) * 0.3,
+        set(range(1, 2400, 90)),
+        set(range(1, 2400, 40)),
+        debounce_s=0,
+        dur=2400,
+        acc_p=20,
+    )
+    dirs = [d for d, _ in rec[400:]]
+    assert "stationary" not in dirs, dirs.count("stationary")

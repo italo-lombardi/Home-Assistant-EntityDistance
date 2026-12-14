@@ -42,13 +42,27 @@ MIN_RESYNC_HOLD_S = 0
 MAX_RESYNC_HOLD_S = 300
 MAX_DEBOUNCE_S = 60
 
-STATIONARY_THRESHOLD_FACTOR = 0.15
+# Half the 4-accuracy noise budget. The sub-threshold baseline is held (accumulates), so
+# one baseline fix is compared against many later fixes: a thinner line lets parked GPS
+# noise cross it repeatedly. A real move still crosses it, just one or two fixes later.
+STATIONARY_THRESHOLD_FACTOR = 0.5
 STATIONARY_THRESHOLD_MIN_M = 15.0
+# A sub-threshold move commits stationary only once its baseline is this old and its rate
+# is below the walking floor (15 m in 54 s, 1 km/h; or half the threshold if larger), so
+# slow motion accumulates instead of reading still.
+STATIONARY_CONFIRM_S = 54.0
+# A fix from the still partner holds the mover's direction for 3x the interval of the
+# crossing that made it the mover, never longer than this; also bounds the hold on a
+# sparse mover's sub-5 s burst.
+# ponytail: fitted to the 2026-12-12..14 prod replay (one iOS arrival after a 15-min
+# silence held a stale approaching for 30+ min uncapped); revisit if sparse trackers starve.
+MOVER_HOLD_MAX_S = 180.0
 
 # A distance delta at least this many × the per-tick stationary threshold is an
 # unambiguous move — commit approaching/diverging immediately instead of waiting for the
-# N=2 hysteresis confirmation. Keeps the 0.4.6 indoor-flicker fix (small ±noise moves
-# still need 2 consecutive fixes) while letting a real drive latch on the first fix.
+# N=2 hysteresis confirmation (required for a CHANGE of direction, or while no mover is
+# known after a restart). Keeps the 0.4.6 indoor-flicker fix (small ±noise flips still
+# need 2 consecutive fixes) while letting a real drive latch on the first fix.
 # Calibration knob: raise to demand a larger confident move, lower to commit sooner.
 CONFIDENT_MOVE_FACTOR = 4.0
 

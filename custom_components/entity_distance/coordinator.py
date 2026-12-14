@@ -72,6 +72,8 @@ from .const import (
     ETA_MIN_SPEED_KMH,
     MAX_TRACKER_SPEED_KMH,
     MIN_CALC_ELAPSED_S,
+    MOVER_HOLD_MAX_S,
+    STATIONARY_CONFIRM_S,
     STATIONARY_THRESHOLD_FACTOR,
     STATIONARY_THRESHOLD_MIN_M,
 )
@@ -379,6 +381,11 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
     # ponytail: push-only coordinator — update_interval=None, no async_refresh() callers.
     # _async_update_data is intentionally omitted; base class raises NotImplementedError
     # if called, which would surface any accidental pull-based usage immediately.
+
+    # When state-change listening started (set in setup): a device with no position fix
+    # since then has been silent at least that long.
+    _listen_since: datetime | None = None
+
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         super().__init__(
             hass,
@@ -522,6 +529,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             function=self.async_recalculate,
         )
 
+        self._listen_since = dt_util.now()
         unsub = async_track_state_change_event(self.hass, self._entities, self._async_state_changed)
         unsub_tick = async_track_time_interval(self.hass, self._async_tick, timedelta(minutes=1))
         self._unsub_listeners = [unsub, unsub_tick]
@@ -796,6 +804,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             ):
                 ps.direction_candidate = None
                 ps.direction_candidate_count = 0
+                ps.direction_movers = frozenset()
                 ps.last_fix_distance_m = None
                 ps.last_fix_time = None
             # Display grace: if the pair had valid data, keep showing it (distance_m,
@@ -906,16 +915,51 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         noise_budget_m = (
             (ps.accuracy_a or 0.0) + (ps.accuracy_b or 0.0) + (acc_a or 0.0) + (acc_b or 0.0)
         )
-        # Previous arrival (+debounce, so it lines up with a calc stamp) of each pending
-        # GPS-moving side. A zone side's previous update is its last occupancy change,
+        # A fixed scanner zone-fallback side cannot have moved, so its keepalive is not a fix:
+        # with exactly one such side only the other (GPS) side counts (else delta=0 -> false
+        # stationary + baseline/hysteresis reset). Both-GPS and both-fallback keep old rule.
+        # A real zone.* side is a fixed point too: its occupancy changes and attribute-only
+        # writes are not position fixes, so they must not re-run direction or re-stamp the
+        # speed baseline (observed: a zone.home write gave a false stationary and a bogus
+        # 7.6 km/h on the next real fix). An edited zone moves its coordinates (a real fix).
+        _reported = {
+            e
+            for e, st in ((entity_a, state_a), (entity_b, state_b))
+            if e in pending and (e in fixes or not _is_zone(st))
+        }
+        # Motion is timed by ARRIVAL, not calc: the distance is as of the newest arrival in
+        # this batch. HA's Debouncer runs a fix that lands inside its cooldown up to
+        # debounce_s early relative to one that starts a cooldown, so calc stamps made a
+        # steady 8 s fix cadence (debounce 5 s) alternate 5/11 s intervals: 158/74 km/h
+        # for a real 100. A batch with no arrival (timer tick, hold expiry) uses now.
+        _fix_t = max(
+            (
+                t
+                for e, lu, lp in (
+                    (entity_a, ps.last_update_a, ps.last_pos_update_a),
+                    (entity_b, ps.last_update_b, ps.last_pos_update_b),
+                )
+                if e in _reported
+                for t in (lu, lp)
+                if t is not None
+            ),
+            default=now,
+        )
+        # Previous arrival of each pending GPS-moving side. A zone side's previous update is its last occupancy change,
         # possibly hours old, and says nothing about how long the moving device was silent.
+        # A side with no position fix since boot (prev_update is transient) has been silent at
+        # least since Entity Distance started listening: measure it from then. Measured from
+        # the other device's last move instead, a flight landing looked impossible and the
+        # pair stayed speed-filtered for hours (prod: 1824 km / 114 s → 57,000 km/h).
+        # ponytail: _listen_since is None only in tests that call _calc_pair without setup;
+        # its `is not None` guard is test-only. Dropping it means rewriting ~13 tests.
         _prev_arrivals = [
-            pu + timedelta(seconds=self._debounce_s)
+            pu or self._listen_since
             for pu, e, z in (
                 (ps.prev_update_a, entity_a, is_zone_a),
                 (ps.prev_update_b, entity_b, is_zone_b),
             )
-            if pu is not None and e in fixes and not z
+            if (pu or self._listen_since) is not None and e in fixes and not z
         ]
         # K12: the baseline is the last point the pair distance MOVED beyond the noise budget
         # (speed_base_*), not the previous calc. prev_calc_time is re-stamped by every
@@ -938,7 +982,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # device that was silent and now reports is measured over its own silence
             # (its arrival before this batch), not the other device's last update.
             base_time = min([ps.speed_base_time, *_prev_arrivals])
-            delta_s = max(0.0, (now - base_time).total_seconds())
+            delta_s = max(0.0, (_fix_t - base_time).total_seconds())
             if delta_s >= 5.0:
                 adjusted_delta_m = abs(dist_m - ps.speed_base_distance_m) - noise_budget_m
                 implied_speed_kmh = adjusted_delta_m / delta_s * 3.6
@@ -962,27 +1006,17 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         closing_speed_kmh: float | None = None
         eta_minutes: float | None = None
         direction_teleport_rejected = False
-        # A fixed scanner zone-fallback side cannot have moved, so its keepalive is not a fix:
-        # with exactly one such side only the other (GPS) side counts (else delta=0 -> false
-        # stationary + baseline/hysteresis reset). Both-GPS and both-fallback keep old rule.
-        # A real zone.* side is a fixed point too: its occupancy changes and attribute-only
-        # writes are not position fixes, so they must not re-run direction or re-stamp the
-        # speed baseline (observed: a zone.home write gave a false stationary and a bogus
-        # 7.6 km/h on the next real fix). An edited zone moves its coordinates (a real fix).
-        _reported = {
-            e
-            for e, st in ((entity_a, state_a), (entity_b, state_b))
-            if e in pending and (e in fixes or not _is_zone(st))
-        }
         if zone_fallback_a != zone_fallback_b:
             has_new_fix = (entity_b if zone_fallback_a else entity_a) in _reported
         else:
             has_new_fix = bool(_reported)
         # F5: True once a real-fix delta spanned a physically meaningful interval
         # (>= DIRECTION_MIN_INTERVAL_S). Stays False on the first-ever fix (no baseline)
-        # and on a too-short rapid-fix pair — both leave direction held and the baseline
-        # un-advanced so the interval accumulates to the next fix.
+        # and on a too-short rapid-fix pair, and is reset to False on a held verdict — all
+        # leave direction held and the baseline un-advanced so the interval accumulates to
+        # the next fix.
         _fix_interval_ok = False
+        _speed_unknown = False
         _hold_until = self._resync_hold_until.get(k)
         hold_just_expired = (
             self._resync_holding.get(k, False) and _hold_until is not None and now >= _hold_until
@@ -1000,6 +1034,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             ps.last_fix_time = None
             ps.direction_candidate = None
             ps.direction_candidate_count = 0
+            ps.direction_movers = frozenset()
 
         if (
             not (zone_fallback_a and zone_fallback_b)
@@ -1017,14 +1052,20 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # is re-stamped by a fix of EITHER device. A device silent for minutes whose
             # first fix follows the other one's ~0-delta fix would otherwise carry its whole
             # gap's displacement over a few seconds (observed 332 km/h for a real 26 km/h).
-            # Same per-device silence correction as the K12 speed filter below: measure from
+            # Same per-device silence correction as the K12 speed filter above: measure from
             # the older of the baseline and the pending device's previous arrival.
-            delta_s = max(0.0, (now - min([ps.last_fix_time, *_prev_arrivals])).total_seconds())
+            delta_s = max(0.0, (_fix_t - min([ps.last_fix_time, *_prev_arrivals])).total_seconds())
             # First fix of a device after a restart (prev_update is transient) while the
             # OTHER device already seeded the baseline: its silence is unknown, so the
             # displacement cannot be turned into a speed. Direction stays; speed/ETA unknown.
+            # Also whenever the side is measured from the boot anchor (_listen_since), zone
+            # pairs included: a flight landing read as an 815 km/h approach with a 1-min ETA.
+            # ponytail: the _listen_since-is-None branch is test-only (see _prev_arrivals).
             _speed_unknown = any(
-                e in fixes and not z and pu is None and other is not None and not zo
+                e in fixes
+                and not z
+                and pu is None
+                and (other is not None and not zo or self._listen_since is not None)
                 for pu, e, z, other, zo in (
                     (ps.prev_update_a, entity_a, is_zone_a, ps.last_update_b, is_zone_b),
                     (ps.prev_update_b, entity_b, is_zone_b, ps.last_update_a, is_zone_a),
@@ -1037,7 +1078,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # 510 km/h over a 1.9s pair). Below DIRECTION_MIN_INTERVAL_S we compute nothing
             # and (crucially) do NOT advance last_fix_* below, so the interval ACCUMULATES
             # until the next fix spans a physically meaningful window. Mirrors the sub-5s
-            # floor the speed/teleport filter already applies (~L699).
+            # floor the K12 speed/teleport filter above already applies.
             _fix_interval_ok = delta_s >= DIRECTION_MIN_INTERVAL_S
 
             if _fix_interval_ok:
@@ -1057,7 +1098,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
 
             # Only compute direction when a real GPS fix arrived for this pair, or when a
             # resync hold just expired. Fix-less timer ticks leave ps.direction untouched
-            # (L844 gate) so the last committed direction HOLDS between sparse fixes.
+            # (write gate below) so the last committed direction HOLDS between sparse fixes.
             if (
                 _fix_interval_ok
                 and not direction_teleport_rejected
@@ -1065,11 +1106,14 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             ):
                 # Per-tick stationary threshold: scale with the noise budget of this
                 # specific pair of fixes. Two devices with acc=10m → budget=40m →
-                # threshold=20m → 40m real movement registers. Two devices with acc=150m
+                # threshold=20m → 20m real movement registers. Two devices with acc=150m
                 # → budget=600m → threshold=300m → noise absorbed honestly.
                 # ps.accuracy_a/b may be stale if a resync hold just expired (hold path
                 # returns early before writing accuracy). Fall back to current acc_a/b so
                 # the first post-hold tick uses a full budget instead of old+new mix.
+                # ponytail: ps.accuracy_* is the LAST tick's, which may postdate a held
+                # (accumulating) baseline. Measured ~5 false commits/h in a varied-accuracy
+                # sim; storing the baseline's own accuracy instead cost walkers 1-5 pts.
                 # A scanner zone-fallback side is a fixed point: its zone radius is not
                 # motion noise, so it contributes nothing to the budget.
                 _cur_acc_a = None if zone_fallback_a else acc_a
@@ -1086,16 +1130,82 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     STATIONARY_THRESHOLD_MIN_M,
                     _tick_noise_budget * STATIONARY_THRESHOLD_FACTOR,
                 )
-                if abs(delta_m) < _stationary_threshold:
+                # (last fix, previous fix) of each side whose fix last crossed the threshold.
+                # Empty after a restart or reset: nothing is known about who moved.
+                _movers = [
+                    (lu, pu)
+                    for e, lu, pu in (
+                        (entity_a, ps.last_pos_update_a, ps.prev_update_a),
+                        (entity_b, ps.last_pos_update_b, ps.prev_update_b),
+                    )
+                    if e in ps.direction_movers and lu is not None
+                ]
+                _mover_reported = bool(_reported & ps.direction_movers)
+                # A crossing is credited to this batch, except when only the still side
+                # reports while the mover's last fix was a sub-DIRECTION_MIN_INTERVAL_S
+                # burst (skipped by F5, not yet in the baseline): that displacement is the
+                # mover's, and crediting it to the still side over the still side's own
+                # interval read a 50 km/h car as 8 km/h (ETA 121 min) and let the still
+                # side's next fixes commit stationary. Hold instead; bounded by the max hold.
+                # Only for a sparse mover: a 1-2 s tracker's normal cadence is not a burst
+                # (held its stale approaching ~4 min after it parked and went silent).
+                if abs(delta_m) >= _stationary_threshold and (
+                    _mover_reported
+                    or not any(
+                        lu > ps.last_fix_time
+                        and pu is not None
+                        and (lu - pu).total_seconds() < DIRECTION_MIN_INTERVAL_S
+                        and ps.direction_mover_window_s >= STATIONARY_CONFIRM_S
+                        and (_fix_t - lu).total_seconds() < MOVER_HOLD_MAX_S
+                        for lu, pu in _movers
+                    )
+                ):
+                    direction = DIRECTION_APPROACHING if delta_m < 0 else DIRECTION_DIVERGING
+                    ps.direction_movers = frozenset(_reported)
+                    ps.direction_mover_window_s = delta_s
+                # Stationary needs a baseline >= STATIONARY_CONFIRM_S old and a delta below
+                # half the threshold or the walking floor (15 m / 54 s), whichever is larger:
+                # a slow sparse low-accuracy walker (84 m per 60 s fix vs a 100 m threshold)
+                # otherwise committed stationary on every fix and never accumulated. The half
+                # threshold keeps parked acc-65 noise from delaying stop detection. A fix from
+                # only the still side holds while the mover's last fix is younger than 3x the
+                # interval of the crossing that made it the mover (capped): else every
+                # still-partner fix wiped a sparse mover's first marginal move.
+                elif abs(delta_m) < _stationary_threshold and (
+                    hold_just_expired
+                    or (
+                        delta_s >= STATIONARY_CONFIRM_S
+                        and abs(delta_m)
+                        < max(
+                            _stationary_threshold / 2,
+                            STATIONARY_THRESHOLD_MIN_M * delta_s / STATIONARY_CONFIRM_S,
+                        )
+                        and (
+                            _mover_reported
+                            or not any(
+                                (_fix_t - lu).total_seconds()
+                                < min(3 * ps.direction_mover_window_s, MOVER_HOLD_MAX_S)
+                                for lu, _pu in _movers
+                            )
+                        )
+                    )
+                ):
                     direction = DIRECTION_STATIONARY
-                elif delta_m < 0:
-                    direction = DIRECTION_APPROACHING
                 else:
-                    direction = DIRECTION_DIVERGING
+                    # Not enough evidence yet: frequent fixes (a baseline younger than
+                    # STATIONARY_CONFIRM_S; a walker's 5 s step is below the threshold), a
+                    # sub-threshold delta still above the walking floor, or a fix only from
+                    # the side that was NOT moving while the mover's last fix is within 3x
+                    # its crossing interval (at most MOVER_HOLD_MAX_S) or is an unconsumed
+                    # burst fix. Hold the verdict and keep the baseline, so slow motion
+                    # accumulates to the threshold.
+                    _fix_interval_ok = False
 
-                # Hysteresis: require 2 consecutive GPS fixes agreeing on approaching or
-                # diverging before committing. A single oscillating indoor-GPS tick is
-                # suppressed to stationary. hold_just_expired is exempt — the resync
+                # Hysteresis: a CHANGE of direction (or any approaching/diverging while no
+                # mover is known, e.g. a direction restored after a restart) needs 2
+                # consecutive GPS fixes agreeing before committing; a crossing in the
+                # committed direction commits at once. A single oscillating indoor-GPS tick
+                # is suppressed to stationary. hold_just_expired is exempt — the resync
                 # baseline recovery tick must commit direction immediately.
                 # F2: an unambiguous move (|delta| ≥ CONFIDENT_MOVE_FACTOR × threshold)
                 # commits on the first fix — a real drive should not wait for a 2nd fix
@@ -1113,6 +1223,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 # deferred until it actually reproduces. See direction_hysteresis.md.
                 if (
                     direction in (DIRECTION_APPROACHING, DIRECTION_DIVERGING)
+                    and (direction != ps.direction or not _movers)
                     and not hold_just_expired
                     and not _confident_move
                 ):
@@ -1123,21 +1234,18 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                         ps.direction_candidate_count = 1
                     if ps.direction_candidate_count < 2:
                         direction = DIRECTION_STATIONARY
-                else:
+                elif direction is not None:
                     ps.direction_candidate = None
                     ps.direction_candidate_count = 0
 
-                # F4: displayed closing speed is computed from the noise-budget-adjusted
-                # delta, not the raw delta. implied_speed_kmh (the raw rate) is used only
-                # for the teleport cap above; a single noisy fix (tens of metres of GPS
-                # jitter over a short real interval) would otherwise show a physically
-                # indefensible closing speed even after F1 corrects delta_s. Subtract the
-                # same per-tick noise budget the stationary threshold uses, floor at 0.
+                # F4: displayed closing speed is the raw delta rate. Subtracting the noise
+                # budget read a 30 km/h drive as 2.4 km/h; the threshold + hysteresis
+                # already keep noise from committing a move, and the held baseline gives
+                # the delta a long enough window to be meaningful.
                 if direction == DIRECTION_STATIONARY:
                     closing_speed_kmh = 0.0
                 elif not _speed_unknown:
-                    _adjusted_delta_m = max(0.0, abs(delta_m) - _tick_noise_budget)
-                    closing_speed_kmh = _adjusted_delta_m / delta_s * 3.6
+                    closing_speed_kmh = abs(delta_m) / delta_s * 3.6
                     # Below walking pace the ETA is GPS jitter divided by ~0 (observed
                     # 56 min at 0.2 km/h): leave it unknown. Approach Speed still shows.
                     if (
@@ -1157,6 +1265,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             closing_speed_kmh = 0.0
             ps.direction_candidate = None
             ps.direction_candidate_count = 0
+            ps.direction_movers = frozenset()
 
         was_proximity = ps.proximity
 
@@ -1179,7 +1288,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             or abs(dist_m - ps.speed_base_distance_m) > noise_budget_m
         ):
             ps.speed_base_distance_m = dist_m
-            ps.speed_base_time = now
+            ps.speed_base_time = _fix_t
         elif (
             _arrivals := [
                 lu
@@ -1199,20 +1308,24 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # F5: on a too-short real-fix interval, do NOT advance the baseline either — let
         # the interval accumulate so the NEXT fix spans a meaningful window. Always seed on
         # the first-ever fix (no baseline yet) and on a hold-expiry recovery tick.
-        _seed_baseline = ps.last_fix_time is None or hold_just_expired
+        # Also on a first fix after a restart: its displacement spans an unknown silence and
+        # must not be carried into the next (held, accumulating) window as motion.
+        _seed_baseline = ps.last_fix_time is None or hold_just_expired or _speed_unknown
         if (has_new_fix and (_fix_interval_ok or _seed_baseline)) or hold_just_expired:
             ps.last_fix_distance_m = dist_m
-            ps.last_fix_time = now
+            ps.last_fix_time = _fix_t
         # Write direction/speed on exactly the ticks that carry a real verdict:
         #   - direction is not None: a meaningful compute happened (a real fix on an interval
-        #     >= DIRECTION_MIN_INTERVAL_S always sets a value; a good-interval hold-expiry
-        #     commits here too). Covers the normal path and the "commit immediately" exemption.
+        #     >= DIRECTION_MIN_INTERVAL_S that is not a held verdict; a good-interval
+        #     hold-expiry commits here too). Covers the normal path and the "commit
+        #     immediately" exemption.
         #   - direction_teleport_rejected: intentionally clears to None (fresh baseline next tick).
         #   - the fallback flags changed (GPS <-> scanner zone centre): no motion delta can be
         #     derived on that tick. Clear the stale verdict so a pair that arrives home does not
         #     DISPLAY a frozen "approaching / N km/h" for the whole dwell.
         # Deliberately NOT written on: a too-short rapid-fix pair (hold the last direction like a
-        # timer tick — including a sub-5s hold-expiry, which must NOT clobber to None), and a
+        # timer tick — including a sub-5s hold-expiry, which must NOT clobber to None), a held
+        # verdict (not enough evidence for stationary yet / still-partner hold), and a
         # fix-less timer tick. `hold_just_expired` is intentionally absent: a good-interval expiry
         # already has direction set (→ `direction is not None`); a sub-5s expiry must hold.
         if direction is not None or direction_teleport_rejected or _fallback_changed:
@@ -1238,6 +1351,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             ps.last_fix_time = None
             ps.direction_candidate = None
             ps.direction_candidate_count = 0
+            ps.direction_movers = frozenset()
         ps.data_valid = True
         ps.last_error = None
         ps.stale_since = None  # valid tick — exit any display grace window
@@ -1360,15 +1474,19 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 # Speed filter: default MAX_SPEED_KMH=1000 makes false rejections
                 # physically impossible. Users with very low max_speed_kmh and pairs
                 # that genuinely move during GPS silence may see a one-tick invalidation.
-                if ps.proximity and prev_calc_time_snapshot is not None:
+                # Zone-bucket time runs regardless of proximity (as on a normal tick): a hold
+                # on a pair not in proximity used to drop the slice into Today Unaccounted.
+                # Not after midnight: the dict is still yesterday's; the first tick after
+                # the hold resets it and credits midnight -> now.
+                if prev_calc_time_snapshot is not None and ps.today_reset_date == now.date():
                     _hold_elapsed_s = max(0.0, (now - prev_calc_time_snapshot).total_seconds())
-                    if _hold_elapsed_s > 0:
+                    if ps.proximity:
                         ps.today_proximity_seconds += _hold_elapsed_s
-                        # ponytail: distance_m always set at line 638 before this block
-                        _hold_bucket = calc_bucket(ps.distance_m, self._bucket_thresholds)
-                        ps.today_zone_seconds[_hold_bucket] = (
-                            ps.today_zone_seconds.get(_hold_bucket, 0.0) + _hold_elapsed_s
-                        )
+                    # ponytail: distance_m always set before this block
+                    _hold_bucket = calc_bucket(ps.distance_m, self._bucket_thresholds)
+                    ps.today_zone_seconds[_hold_bucket] = (
+                        ps.today_zone_seconds.get(_hold_bucket, 0.0) + _hold_elapsed_s
+                    )
                 ps.prev_calc_time = now
                 # K15: not when the distance is a zone-centroid value (zone fallback) or a
                 # rejected teleport — the null-out above must survive the hold. With one scanner
@@ -1380,7 +1498,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     # move during silence) instead of skipping direction for want of a
                     # baseline. Mirrors the prev_* advance above.
                     ps.last_fix_distance_m = dist_m
-                    ps.last_fix_time = now
+                    ps.last_fix_time = _fix_t
                 return ps
             # Hold expired — credit elapsed proximity time if session still open,
             # then advance proximity_since to now (fresh session start post-hold).
@@ -1398,7 +1516,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     pre_hold = max(0.0, (midnight_utc - prox_since_utc).total_seconds())
                     post_hold = max(0.0, elapsed - pre_hold)
                     ps.today_proximity_seconds += post_hold
-                    # ponytail: distance_m always set at line 638 before this block
+                    # ponytail: distance_m always set before this block
                     if post_hold > 0:
                         hold_bucket = calc_bucket(ps.distance_m, self._bucket_thresholds)
                         ps.today_zone_seconds[hold_bucket] = (
@@ -1414,7 +1532,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                         gap_s = max(0.0, (now - gap_start).total_seconds())
                         if gap_s > 0:
                             ps.today_proximity_seconds += gap_s
-                            # ponytail: distance_m always set at line 638 before this block
+                            # ponytail: distance_m always set before this block
                             exp_bucket = calc_bucket(ps.distance_m, self._bucket_thresholds)
                             ps.today_zone_seconds[exp_bucket] = (
                                 ps.today_zone_seconds.get(exp_bucket, 0.0) + gap_s

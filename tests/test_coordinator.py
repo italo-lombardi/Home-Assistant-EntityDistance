@@ -1368,7 +1368,7 @@ class TestCoordinatorProperties:
         assert "resync_hold_s" in snap
         assert "altitude_aligned_threshold_m" in snap
         assert "max_vertical_accuracy_m" in snap
-        assert snap["stationary_threshold_factor"] == 0.15
+        assert snap["stationary_threshold_factor"] == 0.5
         assert snap["stationary_threshold_min_m"] == 15.0
         assert len(snap) == 19  # update this if fields are intentionally added/removed
 
@@ -1700,6 +1700,24 @@ class TestCoordinatorLifecycle:
         assert len(coord._unsub_listeners) == 3
         assert coord._unloaded is False
         coord.async_unload()  # exercises the stop-unsub remover
+
+    async def test_setup_stamps_listen_since(self, hass):
+        # The boot anchor for devices with no fix since start (0.5.2): without it the
+        # speed filter judges a first post-boot fix over the other device's last move.
+        from unittest.mock import AsyncMock, patch
+
+        from homeassistant.util import dt as dt_util
+
+        coord = self._make_coord(hass)
+        assert coord._listen_since is None
+        before = dt_util.now()
+        with (
+            patch.object(coord, "_async_load_state", new=AsyncMock()),
+            patch.object(coord, "_async_save_state", new=AsyncMock()),
+        ):
+            await coord.async_setup()
+        assert before <= coord._listen_since <= dt_util.now()
+        coord.async_unload()
 
     async def test_stop_event_cancels_pending_debounce_end_to_end(self, hass):
         # Real Debouncer + real bus event (no mocks of the shutdown wiring): a state
@@ -2494,8 +2512,12 @@ class TestStationaryThresholdPerTick:
                              (ps.accuracy_a + ps.accuracy_b + acc_a + acc_b) * STATIONARY_THRESHOLD_FACTOR)
     """
 
-    def _run_tick(self, prev_dist, curr_dist, prev_acc_a, prev_acc_b, curr_acc):
-        """Run one direction tick and return the resulting PairState."""
+    def _run_tick(self, prev_dist, curr_dist, prev_acc_a, prev_acc_b, curr_acc, interval_s=60):
+        """Run one direction tick and return the resulting PairState.
+
+        Default interval 60 s >= STATIONARY_CONFIRM_S, so a sub-threshold delta commits
+        stationary; a younger baseline holds the verdict (direction None, nothing moved).
+        """
         from unittest.mock import patch
 
         from custom_components.entity_distance.models import pair_key
@@ -2507,9 +2529,9 @@ class TestStationaryThresholdPerTick:
 
         now = datetime.now().astimezone()
         ps.prev_distance_m = prev_dist
-        ps.prev_calc_time = now - timedelta(seconds=10)
+        ps.prev_calc_time = now - timedelta(seconds=interval_s)
         ps.last_fix_distance_m = prev_dist  # F1: direction baseline is last_fix_*
-        ps.last_fix_time = now - timedelta(seconds=10)
+        ps.last_fix_time = now - timedelta(seconds=interval_s)
         ps.accuracy_a = prev_acc_a
         ps.accuracy_b = prev_acc_b
 
@@ -2528,28 +2550,27 @@ class TestStationaryThresholdPerTick:
             )
 
     def test_stationary_with_high_accuracy_noise(self):
-        """Two devices each acc=100m → noise_budget=400m → threshold=60m; delta=50m → STATIONARY."""
+        """Two devices each acc=100m → noise_budget=400m → threshold=200m; delta=50m → STATIONARY."""
         # prev_acc_a=100, prev_acc_b=100, curr_acc_a=100, curr_acc_b=100
-        # budget = 400, threshold = max(15, 400*0.15) = 60m
-        # delta = 500 - 550 = -50m → abs=50 < 60 → stationary
-        result = self._run_tick(
-            prev_dist=500.0,
-            curr_dist=550.0,
-            prev_acc_a=100.0,
-            prev_acc_b=100.0,
-            curr_acc=100.0,
-        )
+        # budget = 400, threshold = max(15, 400*0.5) = 200m
+        # delta = 500 - 550 = -50m → abs=50 < 200 → stationary (baseline 60 s old)
+        kw = {"prev_dist": 500.0, "curr_dist": 550.0, "prev_acc_a": 100.0, "prev_acc_b": 100.0}
+        result = self._run_tick(**kw, curr_acc=100.0)
         assert result.direction == "stationary"
+        # A 10 s-old baseline: verdict held, still no move committed
+        result = self._run_tick(**kw, curr_acc=100.0, interval_s=10)
+        assert result.direction is None
+        assert result.direction_candidate is None
 
     def test_approaching_with_low_accuracy_noise(self):
-        """Two devices each acc=10m → noise_budget=40m → threshold=15m; delta=40m → APPROACHING after 2 confirming fixes."""
+        """Two devices each acc=10m → noise_budget=40m → threshold=20m; delta=40m → APPROACHING after 2 confirming fixes."""
         from unittest.mock import patch
 
         from custom_components.entity_distance.models import pair_key
         from tests.conftest import make_state
 
-        # budget = 40, threshold = max(15, 40*0.15) = max(15, 6) = 15m
-        # delta = -40m → abs=40 > 15 → approaching candidate on first tick
+        # budget = 40, threshold = max(15, 40*0.5) = 20m
+        # delta = -40m → abs=40 > 20 → approaching candidate on first tick
         # N=2 hysteresis: need second confirming tick to commit
         coordinator = _make_calc_pair_coordinator(max_speed_kmh=0.0)
         k = pair_key("person.alice", "person.bob")
@@ -3672,7 +3693,11 @@ class TestResetProximityDuration:
 
 
 class TestDirectionHysteresis:
-    """N=2 direction hysteresis: approaching/diverging committed only on 2 consecutive GPS fixes."""
+    """N=2 direction hysteresis: a direction CHANGE is committed only on 2 consecutive GPS fixes.
+
+    acc=30 on all four fixes → budget 120 m → threshold 60 m; confident cutoff 240 m.
+    80 m deltas are over-threshold but not confident, so they go through hysteresis.
+    """
 
     def _run_tick(self, ps, dist, pending=None):
         """Run one tick, return updated PairState."""
@@ -3720,8 +3745,8 @@ class TestDirectionHysteresis:
     def test_single_approaching_tick_suppressed_to_stationary(self):
         """Single approaching GPS fix → held as stationary (candidate_count=1 < 2)."""
         ps = self._fresh_ps(prev_dist=500.0)
-        # delta = 500 - 460 = -40m → would be approaching but N=2 blocks it
-        result = self._run_tick(ps, dist=460.0)
+        # delta = 420 - 500 = -80m → would be approaching but N=2 blocks it
+        result = self._run_tick(ps, dist=420.0)
         assert result.direction == "stationary"
         assert result.direction_candidate == "approaching"
         assert result.direction_candidate_count == 1
@@ -3730,14 +3755,14 @@ class TestDirectionHysteresis:
         """Two consecutive approaching fixes → committed as approaching on second fix."""
         ps = self._fresh_ps(prev_dist=500.0)
         # First tick: approaching but suppressed
-        self._run_tick(ps, dist=460.0)
+        self._run_tick(ps, dist=420.0)
         assert ps.direction == "stationary"
         assert ps.direction_candidate_count == 1
 
         # Second tick: same direction → count=2 → commits approaching
-        ps.prev_distance_m = 460.0
-        ps.last_fix_distance_m = 460.0
-        result = self._run_tick(ps, dist=420.0)
+        ps.prev_distance_m = 420.0
+        ps.last_fix_distance_m = 420.0
+        result = self._run_tick(ps, dist=340.0)
         assert result.direction == "approaching"
         assert result.direction_candidate_count == 2
 
@@ -3745,13 +3770,13 @@ class TestDirectionHysteresis:
         """Approaching then diverging → candidate resets → never commits either direction."""
         ps = self._fresh_ps(prev_dist=500.0)
         # First tick: approaching
-        self._run_tick(ps, dist=460.0)
+        self._run_tick(ps, dist=420.0)
         assert ps.direction_candidate == "approaching"
         assert ps.direction_candidate_count == 1
 
         # Second tick: diverging (distance grows) → candidate resets, stays stationary
-        ps.prev_distance_m = 460.0
-        ps.last_fix_distance_m = 460.0
+        ps.prev_distance_m = 420.0
+        ps.last_fix_distance_m = 420.0
         result = self._run_tick(ps, dist=500.0)
         assert result.direction == "stationary"
         assert result.direction_candidate == "diverging"
@@ -3787,7 +3812,7 @@ class TestDirectionHysteresis:
 
         with patch(
             "custom_components.entity_distance.coordinator.ha_distance",
-            return_value=460.0,
+            return_value=420.0,
         ):
             result = coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
 
@@ -3928,8 +3953,8 @@ class TestDirectionFixBaselineAndConfidentMove:
         ps.last_fix_distance_m = 1600.0  # baseline distance at last real fix
         ps.last_fix_time = now - timedelta(seconds=120)  # 2 min ago (sparse fix)
         ps.prev_calc_time = now - timedelta(seconds=60)
-        # delta = 600 - 1600 = -1000m; threshold ≈ max(15, 80*0.15)=15 → cutoff 60m
-        # 1000 >> 60 → confident → approaching committed WITHOUT a second fix.
+        # delta = 600 - 1600 = -1000m; threshold = max(15, 80*0.5)=40 → cutoff 160m
+        # 1000 >> 160 → confident → approaching committed WITHOUT a second fix.
         result = self._tick(coordinator, ps, dist=600.0, now=now, pending={"person.alice"})
         assert result.direction == "approaching"
         assert result.direction_candidate is None

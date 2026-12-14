@@ -6,18 +6,21 @@ Fixes verified end-to-end against live HA:
          which a fix-less 60s timer tick overwrites. Fixes the 611 km/h approach_speed and
          the stale-direction-between-fixes.
     F2 — an unambiguous move commits approaching/diverging on the FIRST fix; the N=2
-         indoor-flicker hysteresis is kept only for marginal near-threshold moves.
+         indoor-flicker hysteresis is kept for a marginal near-threshold CHANGE of
+         direction (e.g. a stationary pair starting to approach). Since 0.5.2 a marginal
+         move in the already-committed direction needs no re-confirmation.
     F3 — a 1-tick GPS dropout inside the display grace window keeps the approaching streak,
          so a real fix after the dropout re-latches immediately.
-    F4 — closing_speed/ETA computed from the noise-budget-adjusted delta: strips GPS
-         jitter (no 611 km/h) but does NOT clamp — a genuine fast approach still shows speed.
+    F4 — closing_speed/ETA never inflated beyond the real motion (no 611 km/h) and not
+         clamped. Since 0.5.2 it is the raw |delta distance| / delta time (no noise-budget
+         subtraction): threshold + hysteresis keep noise from committing a move.
 
 LIVE-CONFIG CONSTRAINTS (verified against the test_alice_test_bob pair):
     - max_speed_kmh = 0 → direction teleport cap falls back to DEFAULT_MAX_SPEED_KMH = 1000.
       With fixes injected ~7s apart, any step implying > 1000 km/h (> ~1944 m) is rejected
       as a teleport and direction never commits. Every closing step MUST stay under ~1944 m.
-    - Confident-move cutoff at accuracy=20 is ~60 m (4 × max(15, 80×0.15)). Steps must
-      exceed 60 m to commit on the first fix. So each closing step lands in ~[60 m, 1944 m];
+    - Confident-move cutoff at accuracy=20 is 160 m (4 × max(15, 80×0.5)). Steps must
+      exceed 160 m to commit on the first fix. So each closing step lands in ~[160 m, 1944 m];
       0.01° lat ≈ 1112 m (~571 km/h over 7s) sits safely in that band.
     - debounce_s = 5 → sleep 7s after each inject.
 
@@ -63,9 +66,14 @@ def api(path, method="GET", data=None):
         return json.loads(r.read())
 
 
+_nudge = 0
+
+
 def inject(entity_id, lat, lon, accuracy=20):
+    global _nudge
+    _nudge += 1
     attrs = {
-        "latitude": lat,
+        "latitude": lat + _nudge * 1e-10,  # < 1 mm: a unique state (and fix) per call
         "longitude": lon,
         "gps_accuracy": accuracy,
         "source_type": "gps",
@@ -96,11 +104,16 @@ def state(entity_id):
         return None
 
 
+# The entity's display unit may be overridden (the dev HA shows mph): compare in km/h.
+_TO_KMH = {"km/h": 1.0, "mph": 1.609344, "m/s": 3.6}
+
+
 def _speed(slug=SLUG):
+    """Approach speed in km/h, whatever unit the entity displays."""
     sp = state(f"sensor.{slug}_approach_speed")
     if sp and sp["state"] not in ("unknown", "unavailable"):
         with contextlib.suppress(ValueError):
-            return float(sp["state"])
+            return float(sp["state"]) * _TO_KMH[sp["attributes"]["unit_of_measurement"]]
     return None
 
 
@@ -130,7 +143,7 @@ def test_f1_approaching_holds_across_fixless_timer_tick():
     section("F1: 'approaching' holds across a fix-less 60s timer tick; post-gap speed sane")
 
     # Steps sized under the 1000 km/h teleport cap: 0.01° ≈ 1112 m / 7s ≈ 571 km/h,
-    # above the ~60 m confident cutoff so F2 commits on the first fix.
+    # above the 160 m confident cutoff so F2 commits on the first fix.
     inject("device_tracker.test_alice", _HOME_LAT, _LON, accuracy=20)
     inject("device_tracker.test_bob", _HOME_LAT + 0.04, _LON, accuracy=20)  # lead-in #1 (teleport)
     time.sleep(7)
@@ -179,9 +192,9 @@ def test_f1_approaching_holds_across_fixless_timer_tick():
 
 
 def test_f2_confident_first_fix_vs_marginal_needs_two():
-    section("F2: confident move commits on first fix; marginal still needs N=2")
+    section("F2: confident move commits on first fix; marginal change still needs N=2")
 
-    # acc=20 → noise_budget 80, stationary_thresh 15, confident cutoff 60 m.
+    # acc=20 → noise_budget 80, stationary_thresh 40, confident cutoff 160 m.
     # Confident step ~0.01° (~1112 m, ~571 km/h) is far above 60 m and under 1000 km/h.
     #
     # Carryover guard: the FIRST inject of a test jumps from the previous test's end
@@ -204,14 +217,24 @@ def test_f2_confident_first_fix_vs_marginal_needs_two():
     )
 
     # Marginal sub-test. Keep moving on the SAME clean baseline (no big jump → no teleport),
-    # down to a settle point, then make a marginal ~40 m move (15 < Δ < 60): it must stay
-    # stationary on one fix and after a timer tick, committing only on the 2nd agreeing fix.
+    # down to a settle point, park there until Stationary commits (a sub-threshold fix
+    # commits it only once its baseline is >= 54 s old), then make a marginal ~80 m move
+    # (40 < Δ < 160): a CHANGE from stationary, so it must stay stationary on one fix and
+    # after a timer tick, committing only on the 2nd agreeing fix.
     inject("device_tracker.test_bob", 53.39, _LON, accuracy=20)  # keep closing, stays confident
     time.sleep(7)
     base_lat = 53.38
-    inject("device_tracker.test_bob", base_lat, _LON, accuracy=20)  # settle fix, resets candidate
+    inject("device_tracker.test_bob", base_lat, _LON, accuracy=20)  # settle fix
+    time.sleep(7 + 60)
+    inject("device_tracker.test_bob", base_lat, _LON, accuracy=20)  # still parked > 54 s
     time.sleep(7)
-    marginal_lat = base_lat - 0.00036  # ~40 m closer
+    ds = state(f"sensor.{SLUG}_direction")
+    check(
+        "Parked > 54 s after the drive: 'stationary' committed",
+        ds is not None and ds["state"] == "stationary",
+        ds["state"] if ds else "missing",
+    )
+    marginal_lat = base_lat - 0.00072  # ~80 m closer
     inject("device_tracker.test_bob", marginal_lat, _LON, accuracy=20)  # 1st marginal fix
     time.sleep(7)
     dm1 = state(f"sensor.{SLUG}_direction")
@@ -227,7 +250,7 @@ def test_f2_confident_first_fix_vs_marginal_needs_two():
         dm_tick is not None and dm_tick["state"] == "stationary",
         dm_tick["state"] if dm_tick else "missing",
     )
-    inject("device_tracker.test_bob", marginal_lat - 0.00036, _LON, accuracy=20)  # 2nd marginal
+    inject("device_tracker.test_bob", marginal_lat - 0.00072, _LON, accuracy=20)  # 2nd marginal
     time.sleep(7)
     dm2 = state(f"sensor.{SLUG}_direction")
     check(
@@ -240,7 +263,7 @@ def test_f2_confident_first_fix_vs_marginal_needs_two():
 def test_f3_blip_preserves_streak():
     section("F3: a 1-tick dropout inside grace keeps the approaching streak")
 
-    _STEP = 0.012  # ~1334 m closing per fix: > 60 m cutoff, < 1944 m teleport bound
+    _STEP = 0.012  # ~1334 m closing per fix: > 160 m cutoff, < 1944 m teleport bound
     inject("device_tracker.test_alice", _HOME_LAT, _LON, accuracy=20)
     inject("device_tracker.test_bob", _HOME_LAT + 3 * _STEP, _LON, accuracy=20)
     time.sleep(7)
@@ -280,33 +303,42 @@ def test_f3_blip_preserves_streak():
 
 
 def test_f4_approach_speed_strips_noise_not_speed():
-    section("F4: approach_speed strips GPS noise, does not inflate or clamp")
+    section("F4: approach_speed is never inflated by GPS noise, and not clamped")
 
-    # Part A — NOISY approach. acc=150 → noise budget 600 m. Bob closes ~888 m/fix
-    # (0.008°). OLD raw code: 888/7·3.6 ≈ 457 km/h. F4: max(0,888-600)=288 → ~148 km/h.
+    # Part A — NOISY approach. acc=150 → noise budget 600 m, threshold 300 m, confident
+    # 1200 m. Bob closes ~890 m/fix (0.008°). The shown speed must never exceed the TRUE
+    # injected rate (step / measured interval between injects, ~457 km/h at 7 s) plus a
+    # small timing margin — e.g. a delta divided by a tick-shortened interval (the 611 km/h
+    # bug) would — and must be non-zero (noise does not invalidate the pair).
+    step_m = 0.008 * 111_195  # metres per 0.008° of latitude
     inject("device_tracker.test_alice", _HOME_LAT, _LON, accuracy=150)
     inject("device_tracker.test_bob", 53.44, _LON, accuracy=150)
+    t_prev = time.monotonic()
     time.sleep(7)
-    noisy: list[float] = []
+    noisy: list[tuple[float, float]] = []  # (shown speed, true injected rate)
     for lat in (53.432, 53.424, 53.416, 53.408, 53.400):
         inject("device_tracker.test_bob", lat, _LON, accuracy=150)
+        t_now = time.monotonic()
+        true_kmh = step_m / (t_now - t_prev) * 3.6
+        t_prev = t_now
         time.sleep(7)
         v = _speed()
         if v is not None:
-            noisy.append(v)
+            noisy.append((v, true_kmh))
+    detail = ", ".join(f"{v:.0f}/{t:.0f}" for v, t in noisy) + " km/h (shown/true)"
     check(
-        "Noisy approach never shows an inflated speed (OLD raw delta → ~457 km/h)",
-        bool(noisy) and max(noisy) < 200.0,
-        f"max={max(noisy):.0f} km/h" if noisy else "no samples",
+        "Noisy approach never shows more than the true injected rate (+10% timing margin)",
+        bool(noisy) and all(v <= t * 1.1 for v, t in noisy),
+        detail if noisy else "no samples",
     )
     check(
-        "Noisy approach still shows a non-zero speed (noise stripped, pair not invalidated)",
-        bool(noisy) and max(noisy) > 0.0,
-        f"max={max(noisy):.0f} km/h" if noisy else "no samples",
+        "Noisy approach still shows a non-zero speed (pair not invalidated)",
+        bool(noisy) and max(v for v, _ in noisy) > 0.0,
+        detail if noisy else "no samples",
     )
 
-    # Part B — GENUINE fast approach. acc=20 → budget 80 m. ~244 m/fix (0.0022°).
-    # F4: max(0,244-80)=164 → ~84 km/h. Proves F4 strips a NOISE margin, not a km/h clamp.
+    # Part B — GENUINE fast approach. acc=20 → budget 80 m. ~244 m/fix (0.0022°) over ~7 s
+    # → ~125 km/h raw. Proves there is no km/h clamp and no spurious inflation.
     inject("device_tracker.test_alice", _HOME_LAT, _LON, accuracy=20)
     inject("device_tracker.test_bob", 53.36, _LON, accuracy=20)
     time.sleep(7)
@@ -318,7 +350,7 @@ def test_f4_approach_speed_strips_noise_not_speed():
         if v is not None:
             fast.append(v)
     check(
-        "Genuine fast approach shows a non-trivial speed (not clamped to 0 by noise strip)",
+        "Genuine fast approach shows a non-trivial speed (not clamped to 0)",
         bool(fast) and max(fast) > 30.0,
         f"max={max(fast):.0f} km/h" if fast else "no samples",
     )

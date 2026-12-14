@@ -102,7 +102,7 @@ async def _person_vs_home(zone_write):
     _arrive(coord, _person(P, 51.59), t0 + timedelta(seconds=60))
     ps = (await _recalc(coord, t0 + timedelta(seconds=60), 700.0))[KZ]
     assert ps.direction == "approaching"
-    assert ps.closing_speed_kmh == pytest.approx(16.8)  # (300 - 20) m / 60 s
+    assert ps.closing_speed_kmh == pytest.approx(18.0)  # 300 m / 60 s (raw)
     before = (ps.direction, ps.closing_speed_kmh, ps.eta_minutes, ps.last_fix_time)
     _arrive(coord, zone_write, t0 + timedelta(seconds=90))
     ps = (await _recalc(coord, t0 + timedelta(seconds=90), 700.0))[KZ]
@@ -121,8 +121,8 @@ class TestZoneNonFixWrites:
         assert during[3] == t0 + timedelta(seconds=60)
         # next person fix measured over the true person interval (60 s, not 30 s)
         assert ps.direction == "approaching"
-        assert ps.closing_speed_kmh == pytest.approx(16.8)
-        assert ps.eta_minutes == pytest.approx(400 / (16.8 / 3.6) / 60)
+        assert ps.closing_speed_kmh == pytest.approx(18.0)
+        assert ps.eta_minutes == pytest.approx(400 / (18.0 / 3.6) / 60)
         assert ps.last_fix_time == t0 + timedelta(seconds=120)
 
     async def test_zone_occupancy_change_is_not_a_fix(self):
@@ -130,7 +130,7 @@ class TestZoneNonFixWrites:
             _zone(state="1", trackers=["device_tracker.x"])
         )
         assert during == before
-        assert ps.closing_speed_kmh == pytest.approx(16.8)
+        assert ps.closing_speed_kmh == pytest.approx(18.0)
 
     def test_zone_occupancy_change_not_in_fixes_does_not_rerun_direction(self):
         # The intended rule at _calc_pair level: a pending zone side outside `fixes` is no fix.
@@ -161,7 +161,7 @@ class TestZoneNonFixWrites:
         ps = (await _recalc(coord, t2, 500.0))[KZ]
         # zone's prev_update is 6 h old: no silent-return, and it is not the speed interval
         assert ps.direction == "approaching"
-        assert ps.closing_speed_kmh == pytest.approx((500 - 20) / 60 * 3.6)
+        assert ps.closing_speed_kmh == pytest.approx(500 / 60 * 3.6)
         assert ps.last_fix_time == t2
         assert ps.last_fix_distance_m == 500.0
 
@@ -187,4 +187,4 @@ class TestZoneNonFixWrites:
             coord._calc_pair(ps, P, Q, t0 + timedelta(seconds=60), {gps}, {gps})
         assert ps.direction == "approaching"
         assert ps.last_fix_time == t0 + timedelta(seconds=60)
-        assert ps.closing_speed_kmh == pytest.approx((300 - 20) / 60 * 3.6)
+        assert ps.closing_speed_kmh == pytest.approx(300 / 60 * 3.6)

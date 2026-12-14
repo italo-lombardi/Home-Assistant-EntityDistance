@@ -304,16 +304,15 @@ These are **diagnostic sensors** (shown under the **Diagnostic** section of the 
 
 Direction compares the distance at the **last real GPS fix** with the distance at the current fix (not the previous 1-minute timer tick). Fixes less than 5 s apart are ignored — the interval keeps accumulating until a fix spans at least 5 s — and timer ticks without a new fix leave the last direction unchanged.
 
-- `|Δdistance| < noise_threshold` → **Stationary**
-- `Δdistance < 0` → **Approaching**
-- `Δdistance > 0` → **Diverging**
+- `|Δdistance| ≥ noise_threshold`, `Δdistance < 0` → **Approaching**
+- `|Δdistance| ≥ noise_threshold`, `Δdistance > 0` → **Diverging**
+- `|Δdistance|` below half the threshold (or below walking pace, ~1 km/h, if that is larger) for about 1 minute → **Stationary**
 
-The stationary threshold is computed per fix from the actual GPS accuracy of both devices: `max(15 m, noise_budget × 0.15)` where `noise_budget` = sum of all four accuracy values (previous + current fix for each entity). Two phones with 10 m accuracy → noise budget 40 m → threshold 15 m (the floor). Two phones with 100 m accuracy → noise budget 400 m → threshold 60 m → GPS jitter is absorbed as Stationary.
+The threshold is computed per fix from the actual GPS accuracy of both devices: `max(15 m, noise_budget × 0.5)` where `noise_budget` = sum of all four accuracy values (previous + current fix for each entity). Two phones with 10 m accuracy → noise budget 40 m → threshold 20 m. Two phones with 100 m accuracy → noise budget 400 m → threshold 200 m → GPS jitter is absorbed.
 
-To suppress indoor GPS flicker, a move only counts as Approaching/Diverging once it is confirmed:
-
-- a move of at least 4 × the threshold commits immediately (the 10 m accuracy example above: 60 m or more);
-- a smaller move must be seen on two consecutive fixes in the same direction; until then Direction stays Stationary (so a 40 m move at 10 m accuracy shows Stationary on the first fix and Approaching on the second).
+- **Stationary needs about 1 minute without movement** (up to ~2 with noisy GPS). A smaller move does not reset the baseline, so small moves add up: a walker with GPS fixes every few seconds, or with sparse low-accuracy fixes, reaches the threshold after a few fixes instead of reading Stationary on each one. Short stops (a traffic light) stay Approaching/Diverging. In turn, after a real stop Direction, Approach Speed and ETA keep their last moving values for about 1 minute before switching to Stationary.
+- **The still partner's fix does not end a move.** While one person is moving and the other is not, an update from the still phone keeps the current direction (or a move still waiting for confirmation, see below) for up to 3 times the interval of the update that last showed the mover moving (at most 3 minutes), because the mover's motion since its last fix is not yet visible. When the mover sends fixes in quick bursts (less than 5 s apart), the still phone's update is not credited with the mover's burst displacement, so the speed stays the mover's.
+- **A change of direction is confirmed** to suppress indoor GPS flicker: a move of at least 4 × the threshold commits immediately (the 10 m accuracy example above: 80 m or more); a smaller move must be seen on two consecutive fixes in the same direction, until then Direction shows Stationary. After a Home Assistant restart it is not known who was moving, so a small move must be confirmed the same way even in the restored direction.
 
 A move implying more than the speed limit (default 1000 km/h) is treated as a GPS teleport: Direction, Approach Speed and ETA go `unknown` for that fix and the baseline restarts. When **both** sides of a pair are in a zone (e.g. everyone home), there is no relative motion to measure, so Direction reports **Stationary** and Approach Speed `0` rather than unknown.
 
@@ -322,10 +321,10 @@ When **exactly one** side is home via a presence scanner (WiFi/BT, no GPS coordi
 ### Approach Speed
 
 ```
-closing_speed_km/h = max(0, |Δdistance_m| − noise_budget_m) / Δtime_s × 3.6
+closing_speed_km/h = |Δdistance_m| / Δtime_s × 3.6
 ```
 
-Computed per real GPS fix (Δ is measured against the previous real fix, at least 5 s earlier), using the same four-accuracy `noise_budget` as the direction threshold — so GPS jitter does not show up as speed. It is `0` when Direction is Stationary or the move is within the noise budget, and keeps its last value between fixes. It is also reported while diverging and then represents the rate of separation.
+The raw rate of change of the pair distance, computed per real GPS fix against the same baseline fix Direction uses (at least 5 s earlier; small moves accumulate over a longer window, see [Direction](#direction)). GPS jitter is kept out by the direction threshold rather than subtracted from the speed. It is `0` when Direction is Stationary, and keeps its last value between fixes — so after a stop it can lag for about 1 minute until Direction turns Stationary. It is also reported while diverging and then represents the rate of separation.
 
 The speed is the change of the pair distance over the time between real fixes. The interval is measured from the device's own previous report, so a phone that was silent for minutes is not divided by the seconds since the other phone's last fix. It can still spike for one update when a phone's fixes arrive late or in bursts (for example after poor GPS: a long gap, then a quick second fix that carries the whole displacement). Lowering **Max speed (km/h)** to a realistic ground speed (for example 250 for road-only use) turns such an implausible update into `unknown`. An update repeating exactly the same coordinates, as some cloud trackers do, does not restart the speed measurement: it still counts for Last Update and Update Count, but the next real position is measured over the whole time since the previous real one (so a single bad position arriving after a long run of identical re-sends is also measured over that long time and is less likely to be rejected by Max speed). After a Home Assistant restart the first fix of each device only seeds the baseline: Approach Speed and ETA stay `unknown` for that one fix (Direction is still reported).
 
@@ -563,11 +562,11 @@ If auto-registration fails (e.g. YAML-only Lovelace mode), add manually:
 
 ```yaml
 resources:
-  - url: /entity_distance/entity-distance-pair-card.js?0.5.1
+  - url: /entity_distance/entity-distance-pair-card.js?0.5.2
     type: module
-  - url: /entity_distance/entity-distance-avatar-card.js?0.5.1
+  - url: /entity_distance/entity-distance-avatar-card.js?0.5.2
     type: module
-  - url: /entity_distance/entity-distance-group-card.js?0.5.1
+  - url: /entity_distance/entity-distance-group-card.js?0.5.2
     type: module
 ```
 
@@ -585,7 +584,7 @@ Zones (`zone.*`) are supported as either entity in a pair:
 - Person-to-zone: direction and ETA work normally (a person at home via a presence scanner counts as a fixed point at the zone centre, so a partner approaching them gets direction and ETA too; the speed filter is skipped for that scanner side because it has no GPS fix)
 - Zone-to-zone: distance is static, so only the Distance, Proximity Zone, Proximity Zone Number, Altitude, Elevation Difference and Settings sensors (plus the In Proximity, Reliable, Same Altitude and zone bucket binary sensors) are created — no Direction, Approach Speed, ETA, Same Zone or Approaching
 
-> Movement below the per-fix noise threshold (15 m minimum, rising with GPS accuracy) between updates is classified as stationary — see [Direction](#direction).
+> Movement below the per-fix noise threshold (15 m minimum, rising with GPS accuracy) for about 1 minute is classified as stationary; smaller moves add up — see [Direction](#direction).
 
 ---
 

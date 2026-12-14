@@ -49,10 +49,12 @@ def test_zone_write(zone: Entry, orig_zone: dict) -> None:
     home = orig_zone["attributes"]
     near = home["latitude"] + 0.001  # ~110 m north of the zone centre
     lon = home["longitude"]
-    # Warm-up: seed prev arrival + baseline, then one confident diverging move.
+    # Warm-up: seed prev arrival + baseline, then one confident diverging move. The fixture
+    # parks Alice ~5 km away: wait out that jump (5 km at max 1000 km/h = 18 s) so the speed
+    # filter accepts it, then a real ~11 m fix sets a clean baseline.
     inject(ALICE, near, lon)
-    time.sleep(settle)
-    inject(ALICE, near, lon)
+    time.sleep(settle + 20)
+    inject(ALICE, near - 0.0001, lon)
     time.sleep(10)
     inject(ALICE, near + _STEP, lon)
     t2 = time.time()

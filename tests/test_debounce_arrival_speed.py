@@ -25,13 +25,24 @@ _M = 1 / 111_195  # degrees of latitude per metre
 
 
 def _set(hass, e, north_m, lon=-0.1, acc=10):
-    hass.states.async_set(
-        e, "not_home", {"latitude": 51.5 + north_m * _M, "longitude": lon, "gps_accuracy": acc}
-    )
+    attrs = {"latitude": 51.5 + north_m * _M, "longitude": lon}
+    if acc is not None:  # None: a tracker that reports no gps_accuracy
+        attrs["gps_accuracy"] = acc
+    hass.states.async_set(e, "not_home", attrs)
 
 
 async def _record(
-    hass, freezer, pos_p, pos_q, fix_p, fix_q, debounce_s=5, dur=600, acc_p=10, max_speed=1000
+    hass,
+    freezer,
+    pos_p,
+    pos_q,
+    fix_p,
+    fix_q,
+    debounce_s=5,
+    dur=600,
+    acc_p=10,
+    max_speed=1000,
+    acc_q=10,
 ):
     """Real Debouncer + listener: P and Q (north metres at second t, `pos_q` may also return
     (north, lon)) re-fix at the given seconds. Returns (direction, speed) each second."""
@@ -54,7 +65,7 @@ async def _record(
 
     def _q(t):
         q = pos_q(t)
-        _set(hass, Q, *(q if isinstance(q, tuple) else (q,)))
+        _set(hass, Q, *(q if isinstance(q, tuple) else (q,)), acc=acc_q)
 
     _q(0)
     _set(hass, P, pos_p(0), acc=acc_p)
@@ -184,10 +195,12 @@ async def test_two_movers_do_not_trip_max_speed(hass, freezer):
     assert all(d == "approaching" for d, _ in rec[60:]), rec
 
 
-async def test_still_partner_in_movers_batch_does_not_end_walk(hass, freezer):
+@pytest.mark.parametrize(("debounce_s", "acc_q"), [(0, 10), (30, None)])
+async def test_still_partner_in_movers_batch_does_not_end_walk(hass, freezer, debounce_s, acc_q):
     # Walker (acc 20) every 90 s at 4 km/h, still partner every 40 s: when both fix in
     # one batch the partner was marked a mover, so its next fix alone skipped the
-    # still-partner hold and committed stationary (~30% of the walk).
+    # still-partner hold and committed stationary (~30% of the walk). A partner reporting
+    # no gps_accuracy is judged against the 15 m floor, not 0 (14% with debounce 30).
     rec = await _record(
         hass,
         freezer,
@@ -195,9 +208,10 @@ async def test_still_partner_in_movers_batch_does_not_end_walk(hass, freezer):
         lambda t: (t % 7) * 0.3,
         set(range(1, 2400, 90)),
         set(range(1, 2400, 40)),
-        debounce_s=0,
+        debounce_s=debounce_s,
         dur=2400,
         acc_p=20,
+        acc_q=acc_q,
     )
     dirs = [d for d, _ in rec[400:]]
     assert "stationary" not in dirs, dirs.count("stationary")

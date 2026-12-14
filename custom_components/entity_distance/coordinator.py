@@ -1065,7 +1065,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # 5 s step. The side with the fastest rate times the verdict window.
             _base = ps.last_fix_sides
             # (rate m/s, own move m, span s, t1, t0, prev_update, accuracy, entity) per GPS
-            # side reporting in this batch.
+            # side with a fix newer than the baseline's.
             _rates: list[tuple] = []
             if _base is not None:
                 for e, pa, pb, t1, t0, pu, acc, fixed in (
@@ -1090,16 +1090,20 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                         is_zone_b or zone_fallback_b,
                     ),
                 ):
-                    if e not in fixes or fixed or t1 is None:
+                    # In this batch, or fixed after the baseline in a held window (its move is
+                    # in the delta: timing it by the other side's span over-read 5x).
+                    if fixed or t1 is None or (e not in fixes and t1 == t0):
                         continue
                     move = ha_distance(*pa, *pb) - ps.last_fix_distance_m
                     span = (t1 - (t0 or self._listen_since or ps.last_fix_time)).total_seconds()
                     rate = move / max(span, DIRECTION_MIN_INTERVAL_S)
-                    _rates.append((rate, move, span, t1, t0, pu, acc or 0.0, e))
+                    _rates.append((rate, move, span, t1, t0, pu, acc, e))
             # The timing side's own fix interval; 0 when unknown (no sides, or the side's
             # first fix since a restart), which turns the C rule below off for that fix.
             _own_s = 0.0
-            _dom = max(_rates, key=lambda x: abs(x[0]), default=None)
+            # The window comes from a side reporting now: a silent side's short last span
+            # would keep it under DIRECTION_MIN_INTERVAL_S and never let it grow.
+            _dom = max((x for x in _rates if x[7] in fixes), key=lambda x: abs(x[0]), default=None)
             if _dom is not None:
                 delta_s = _dom[2]
                 _own_s = (_dom[3] - (_dom[5] or _dom[3])).total_seconds()
@@ -1225,11 +1229,19 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     )
                 ):
                     direction = DIRECTION_APPROACHING if delta_m < 0 else DIRECTION_DIVERGING
-                    # Movers: the fastest side plus any side whose own move beats its GPS
-                    # accuracy; a parked partner's noise fix in the same batch is not one
-                    # (its next fix alone then skipped the still-partner hold).
+                    # Movers: among the sides reporting now, the fastest plus any whose own move
+                    # beats its GPS accuracy (the 15 m floor when it reports none); a parked
+                    # partner's noise fix in the same batch is not one (its next fix alone then
+                    # skipped the still-partner hold). Held sides are not credited: a parked
+                    # partner's slow GPS drift often exceeds its accuracy.
                     ps.direction_movers = frozenset(
-                        x[7] for x in _rates if x is _dom or abs(x[1]) >= x[6]
+                        x[7]
+                        for x in _rates
+                        if x[7] in fixes
+                        and (
+                            x is _dom
+                            or abs(x[1]) >= (STATIONARY_THRESHOLD_MIN_M if x[6] is None else x[6])
+                        )
                     ) or frozenset(_reported)
                     ps.direction_mover_window_s = delta_s
                 # Stationary needs a baseline >= STATIONARY_CONFIRM_S old and a delta below

@@ -424,3 +424,32 @@ class TestRuleTeeth:
                 coord._resync_hold_until[K] = at
             ps = await _step(coord, P, pos - 5.0, at)
             assert ps.direction == ("stationary" if expired else "approaching")
+
+
+@pytest.mark.parametrize(("vq", "max_speed"), [(3.0, 0.0), (14.0, 100.0)])
+async def test_held_sparse_fix_not_timed_by_other_sides_span(vq, max_speed):
+    # acc 50 (threshold 100 m): walker P fixes ~every 65 s and is held under the threshold;
+    # Q moves and fixes every 5 s. Q's next fix carried P's held 99 m in the delta and
+    # divided it by Q's 5 s: 82 km/h for a true 16, and with Max speed 100 a false
+    # teleport (direction unknown, baseline reset). P's held move uses P's own interval.
+    from tests.test_zone_nonfix_writes import _t
+
+    coord = _coord([P, Q], resync_silence_s=0.0, max_speed_kmh=max_speed)
+    t0 = _t("12:00:00")
+    true_kmh = (1.4 + vq) * 3.6
+    start = 20000.0
+
+    def pos(e, s):
+        return start - 1.4 * s if e == P else vq * s
+
+    ev = [(s, Q) for s in range(5, 401, 5)]
+    ev += [(s, P) for s in (0.0, 60.0, 130.0, 200.0, 270.0, 322.2, 393.2)]
+    _arrive(coord, _fix(Q, 0.0, 50), t0 - timedelta(seconds=1))
+    rows = []
+    for s, e in sorted(ev):
+        _arrive(coord, _fix(e, pos(e, s), 50), t0 + timedelta(seconds=s))
+        ps = (await _recalc(coord, t0 + timedelta(seconds=s)))[K]
+        rows.append((s, ps.direction, ps.closing_speed_kmh))
+    late = [r for r in rows if r[0] >= 120]
+    assert all(d is not None for _, d, _ in late), late
+    assert max(sp or 0 for *_, sp in late) <= true_kmh * 1.05, late

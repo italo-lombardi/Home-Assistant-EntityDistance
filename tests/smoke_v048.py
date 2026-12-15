@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
-"""Smoke tests for Entity Distance v0.4.6 — direction/approaching/speed on a real drive.
+"""Smoke tests for Entity Distance — direction/approaching/speed on a real drive.
 
-Fixes verified end-to-end against live HA:
-    F1 — direction/speed computed against the LAST REAL GPS FIX (last_fix_*), not prev_*
-         which a fix-less 60s timer tick overwrites. Fixes the 611 km/h approach_speed and
-         the stale-direction-between-fixes.
-    F2 — an unambiguous move commits approaching/diverging on the FIRST fix; the N=2
-         indoor-flicker hysteresis is kept only for marginal near-threshold moves.
-    F3 — a 1-tick GPS dropout inside the display grace window keeps the approaching streak,
-         so a real fix after the dropout re-latches immediately.
-    F4 — closing_speed/ETA computed from the noise-budget-adjusted delta: strips GPS
-         jitter (no 611 km/h) but does NOT clamp — a genuine fast approach still shows speed.
+Originally v0.4.6 (F1-F5). Rewritten for the 0.5.2 rules: Direction / Approach Speed /
+ETA come from the least-squares slope of each side's fixes of the last ~2 min (stamped at
+arrival), Stationary inside the GPS noise line (per side max(15 m, 2 x mean accuracy) over
+the span, 1 km/h floor), one fix commits, speed = |slope| with nothing subtracted.
 
-LIVE-CONFIG CONSTRAINTS (verified against the test_alice_test_bob pair):
-    - max_speed_kmh = 0 → direction teleport cap falls back to DEFAULT_MAX_SPEED_KMH = 1000.
-      With fixes injected ~7s apart, any step implying > 1000 km/h (> ~1944 m) is rejected
-      as a teleport and direction never commits. Every closing step MUST stay under ~1944 m.
-    - Confident-move cutoff at accuracy=20 is ~60 m (4 × max(15, 80×0.15)). Steps must
-      exceed 60 m to commit on the first fix. So each closing step lands in ~[60 m, 1944 m];
-      0.01° lat ≈ 1112 m (~571 km/h over 7s) sits safely in that band.
-    - debounce_s = 5 → sleep 7s after each inject.
+    F1 — a fix-less 60 s timer tick changes nothing: 'approaching' holds, and the next real
+         fix gives a plausible speed (no tick-shortened interval -> no 611 km/h).
+    F2 — a real move commits on its FIRST fix; a move inside the noise line (< 2 x
+         accuracy) stays stationary, also across a timer tick.
+    F3 — a 1-tick GPS dropout (no coordinates) inside the display grace window does not
+         reset Direction; the first fix after it keeps 'approaching' (that fix is a new
+         start for the device: speed unknown, direction kept).
+    F4 — Approach Speed is never above the true rate on a noisy (acc=150) approach and
+         not 0, and on a steady > 2 min drive it IS the true rate (+-10 %): no clamp, no
+         noise subtraction.
+
+LIVE-CONFIG (test_alice_test_bob pair): max_speed_kmh = 0 = no teleport check at all;
+debounce_s = 5 -> sleep 7 s after each inject. Each test first parks both trackers for
+> 120 s (park()) so fixes left by the previous test have aged out of the slope window.
 
 Usage:
     python3 tests/smoke_v048.py
@@ -63,9 +63,14 @@ def api(path, method="GET", data=None):
         return json.loads(r.read())
 
 
+_nudge = 0
+
+
 def inject(entity_id, lat, lon, accuracy=20):
+    global _nudge
+    _nudge += 1
     attrs = {
-        "latitude": lat,
+        "latitude": lat + _nudge * 1e-10,  # < 1 mm: a unique state (and fix) per call
         "longitude": lon,
         "gps_accuracy": accuracy,
         "source_type": "gps",
@@ -96,12 +101,25 @@ def state(entity_id):
         return None
 
 
+# The entity's display unit may be overridden (the dev HA shows mph): compare in km/h.
+_TO_KMH = {"km/h": 1.0, "mph": 1.609344, "m/s": 3.6}
+
+
 def _speed(slug=SLUG):
+    """Approach speed in km/h, whatever unit the entity displays."""
     sp = state(f"sensor.{slug}_approach_speed")
     if sp and sp["state"] not in ("unknown", "unavailable"):
         with contextlib.suppress(ValueError):
-            return float(sp["state"])
+            return float(sp["state"]) * _TO_KMH[sp["attributes"]["unit_of_measurement"]]
     return None
+
+
+def park(bob_lat, accuracy=20):
+    """Alice at home, Bob at bob_lat, both for > 120 s: the window holds only these fixes."""
+    for wait in (125, 7):
+        inject("device_tracker.test_alice", _HOME_LAT, _LON, accuracy=accuracy)
+        inject("device_tracker.test_bob", bob_lat, _LON, accuracy=accuracy)
+        time.sleep(wait)
 
 
 def check(name, condition, detail=""):
@@ -129,23 +147,12 @@ def test_sensors_available():
 def test_f1_approaching_holds_across_fixless_timer_tick():
     section("F1: 'approaching' holds across a fix-less 60s timer tick; post-gap speed sane")
 
-    # Steps sized under the 1000 km/h teleport cap: 0.01° ≈ 1112 m / 7s ≈ 571 km/h,
-    # above the ~60 m confident cutoff so F2 commits on the first fix.
-    inject("device_tracker.test_alice", _HOME_LAT, _LON, accuracy=20)
-    inject("device_tracker.test_bob", _HOME_LAT + 0.04, _LON, accuracy=20)  # lead-in #1 (teleport)
-    time.sleep(7)
-    inject(
-        "device_tracker.test_bob", _HOME_LAT + 0.03, _LON, accuracy=20
-    )  # lead-in #2 (seeds baseline)
-    time.sleep(7)
-
-    inject(
-        "device_tracker.test_bob", _HOME_LAT + 0.02, _LON, accuracy=20
-    )  # confident fix, clean baseline
+    park(_HOME_LAT + 0.03)
+    inject("device_tracker.test_bob", _HOME_LAT + 0.02, _LON, accuracy=20)  # ~1.1 km closer
     time.sleep(7)
     s1 = state(f"sensor.{SLUG}_direction")
     check(
-        "approaching committed on the confident closing fix (F2 first-fix)",
+        "approaching committed on the first closing fix",
         s1 is not None and s1["state"] == "approaching",
         s1["state"] if s1 else "missing",
     )
@@ -159,9 +166,8 @@ def test_f1_approaching_holds_across_fixless_timer_tick():
         s2["state"] if s2 else "missing",
     )
 
-    # TRUE F1 discriminator: the post-gap fix is differenced against the last REAL fix
-    # (~72s ago), not against the timer tick's position. Pre-F1 divided the same ~1112 m
-    # move by a few seconds → 600+ km/h. Fixed code → tens of km/h.
+    # The post-gap fix is timed by fix arrival stamps (~72 s since the last real fix), not by
+    # the timer tick. Pre-F1 divided the same ~1112 m move by a few seconds -> 600+ km/h.
     inject("device_tracker.test_bob", _HOME_LAT + 0.01, _LON, accuracy=20)
     time.sleep(7)
     s3 = state(f"sensor.{SLUG}_direction")
@@ -178,72 +184,48 @@ def test_f1_approaching_holds_across_fixless_timer_tick():
     )
 
 
-def test_f2_confident_first_fix_vs_marginal_needs_two():
-    section("F2: confident move commits on first fix; marginal still needs N=2")
+def test_f2_first_fix_commits_noise_does_not():
+    section("F2: a real move commits on its first fix; a move inside the noise line does not")
 
-    # acc=20 → noise_budget 80, stationary_thresh 15, confident cutoff 60 m.
-    # Confident step ~0.01° (~1112 m, ~571 km/h) is far above 60 m and under 1000 km/h.
-    #
-    # Carryover guard: the FIRST inject of a test jumps from the previous test's end
-    # position, which usually implies > 1000 km/h over 7s → teleport-rejected → last_fix_*
-    # nulled. So we spend TWO lead-in fixes establishing a clean motion baseline before
-    # asserting: inject #1 absorbs the teleport, inject #2 seeds last_fix_*, and the
-    # assertion is made on a later fix whose baseline is a real prior fix.
-    inject("device_tracker.test_alice", _HOME_LAT, _LON, accuracy=20)
-    inject("device_tracker.test_bob", 53.42, _LON, accuracy=20)  # lead-in #1 (absorbs teleport)
-    time.sleep(7)
-    inject("device_tracker.test_bob", 53.41, _LON, accuracy=20)  # lead-in #2 (seeds last_fix_*)
-    time.sleep(7)
-    inject("device_tracker.test_bob", 53.40, _LON, accuracy=20)  # confident fix on a clean baseline
-    time.sleep(7)
-    d1 = state(f"sensor.{SLUG}_direction")
+    # acc=20 -> noise line 2 x 20 = 40 m. ~30 m stays stationary; ~1.1 km commits at once.
+    base_lat = 53.40
+    park(base_lat)
+    d0 = state(f"sensor.{SLUG}_direction")
     check(
-        "Confident move commits 'approaching' on a single fix (no N=2 wait)",
-        d1 is not None and d1["state"] == "approaching",
-        d1["state"] if d1 else "missing",
+        "Parked > 120 s: 'stationary'",
+        d0 is not None and d0["state"] == "stationary",
+        d0["state"] if d0 else "missing",
     )
-
-    # Marginal sub-test. Keep moving on the SAME clean baseline (no big jump → no teleport),
-    # down to a settle point, then make a marginal ~40 m move (15 < Δ < 60): it must stay
-    # stationary on one fix and after a timer tick, committing only on the 2nd agreeing fix.
-    inject("device_tracker.test_bob", 53.39, _LON, accuracy=20)  # keep closing, stays confident
-    time.sleep(7)
-    base_lat = 53.38
-    inject("device_tracker.test_bob", base_lat, _LON, accuracy=20)  # settle fix, resets candidate
-    time.sleep(7)
-    marginal_lat = base_lat - 0.00036  # ~40 m closer
-    inject("device_tracker.test_bob", marginal_lat, _LON, accuracy=20)  # 1st marginal fix
+    inject("device_tracker.test_bob", base_lat - 0.00027, _LON, accuracy=20)  # ~30 m closer
     time.sleep(7)
     dm1 = state(f"sensor.{SLUG}_direction")
     check(
-        "Marginal move stays 'stationary' on a single tick (N=2 not yet met)",
+        "~30 m move (inside the 40 m noise line) stays 'stationary'",
         dm1 is not None and dm1["state"] == "stationary",
         dm1["state"] if dm1 else "missing",
     )
     time.sleep(65)
     dm_tick = state(f"sensor.{SLUG}_direction")
     check(
-        "Marginal move still 'stationary' after a fix-less timer tick",
+        "Still 'stationary' after a fix-less timer tick",
         dm_tick is not None and dm_tick["state"] == "stationary",
         dm_tick["state"] if dm_tick else "missing",
     )
-    inject("device_tracker.test_bob", marginal_lat - 0.00036, _LON, accuracy=20)  # 2nd marginal
+    inject("device_tracker.test_bob", base_lat - 0.01, _LON, accuracy=20)  # ~1.1 km closer
     time.sleep(7)
-    dm2 = state(f"sensor.{SLUG}_direction")
+    d1 = state(f"sensor.{SLUG}_direction")
     check(
-        "Second agreeing marginal fix commits 'approaching' (N=2 satisfied)",
-        dm2 is not None and dm2["state"] == "approaching",
-        dm2["state"] if dm2 else "missing",
+        "Real move commits 'approaching' on a single fix (no second fix needed)",
+        d1 is not None and d1["state"] == "approaching",
+        d1["state"] if d1 else "missing",
     )
 
 
 def test_f3_blip_preserves_streak():
     section("F3: a 1-tick dropout inside grace keeps the approaching streak")
 
-    _STEP = 0.012  # ~1334 m closing per fix: > 60 m cutoff, < 1944 m teleport bound
-    inject("device_tracker.test_alice", _HOME_LAT, _LON, accuracy=20)
-    inject("device_tracker.test_bob", _HOME_LAT + 3 * _STEP, _LON, accuracy=20)
-    time.sleep(7)
+    _STEP = 0.012  # ~1334 m closing per fix
+    park(_HOME_LAT + 3 * _STEP)
     inject("device_tracker.test_bob", _HOME_LAT + 2 * _STEP, _LON, accuracy=20)
     time.sleep(7)
     inject("device_tracker.test_bob", _HOME_LAT + 1 * _STEP, _LON, accuracy=20)
@@ -255,9 +237,7 @@ def test_f3_blip_preserves_streak():
         s_before["state"] if s_before else "missing",
     )
 
-    # The blip: one tick with no GPS fix → _invalidate → display grace. (These during-blip
-    # checks are grace-display sanity; they pass on old code too. The re-latch below is the
-    # real F3 discriminator.)
+    # The blip: one tick with no GPS fix → _invalidate → display grace.
     blip("device_tracker.test_bob")
     time.sleep(7)
     s_blip = state(f"sensor.{SLUG}_direction")
@@ -267,81 +247,69 @@ def test_f3_blip_preserves_streak():
         s_blip["state"] if s_blip else "missing",
     )
 
-    # F3 discriminator: ONE real fix after the dropout. Pre-F3 the blip nulled last_fix_*,
-    # so this fix writes direction=None → 'unknown'. F3 preserves the baseline → re-latches.
+    # ONE real fix after the dropout: a new start for Bob (no rate yet), so Direction is
+    # kept, never reset to 'unknown' or 'stationary'.
     inject("device_tracker.test_bob", _HOME_LAT, _LON, accuracy=20)
     time.sleep(7)
     s_after = state(f"sensor.{SLUG}_direction")
     check(
-        "Approaching re-latched on the FIRST fix after the blip (F3 streak survived)",
+        "Approaching kept on the FIRST fix after the blip",
         s_after is not None and s_after["state"] == "approaching",
         s_after["state"] if s_after else "missing",
     )
 
 
-def test_f4_approach_speed_strips_noise_not_speed():
-    section("F4: approach_speed strips GPS noise, does not inflate or clamp")
+def test_f4_approach_speed_raw_not_inflated():
+    section("F4: approach_speed is never inflated by GPS noise, not clamped, and raw")
 
-    # Part A — NOISY approach. acc=150 → noise budget 600 m. Bob closes ~888 m/fix
-    # (0.008°). OLD raw code: 888/7·3.6 ≈ 457 km/h. F4: max(0,888-600)=288 → ~148 km/h.
-    inject("device_tracker.test_alice", _HOME_LAT, _LON, accuracy=150)
-    inject("device_tracker.test_bob", 53.44, _LON, accuracy=150)
-    time.sleep(7)
-    noisy: list[float] = []
+    # Part A — NOISY approach. acc=150 → noise line 300 m per side. Bob closes ~890 m/fix
+    # (0.008°). The shown speed must never exceed the TRUE injected rate (step / measured
+    # interval between injects, ~457 km/h at 7 s) plus a small timing margin — e.g. a delta
+    # divided by a tick-shortened interval (the 611 km/h bug) would — and must be non-zero
+    # (noise does not invalidate the pair).
+    step_m = 0.008 * 111_195  # metres per 0.008° of latitude
+    park(53.44, accuracy=150)
+    t_prev = time.monotonic()
+    noisy: list[tuple[float, float]] = []  # (shown speed, true injected rate)
     for lat in (53.432, 53.424, 53.416, 53.408, 53.400):
         inject("device_tracker.test_bob", lat, _LON, accuracy=150)
+        t_now = time.monotonic()
+        true_kmh = step_m / (t_now - t_prev) * 3.6
+        t_prev = t_now
         time.sleep(7)
         v = _speed()
         if v is not None:
-            noisy.append(v)
+            noisy.append((v, true_kmh))
+    detail = ", ".join(f"{v:.0f}/{t:.0f}" for v, t in noisy) + " km/h (shown/true)"
     check(
-        "Noisy approach never shows an inflated speed (OLD raw delta → ~457 km/h)",
-        bool(noisy) and max(noisy) < 200.0,
-        f"max={max(noisy):.0f} km/h" if noisy else "no samples",
+        "Noisy approach never shows more than the true injected rate (+10% timing margin)",
+        bool(noisy) and all(v <= t * 1.1 for v, t in noisy),
+        detail if noisy else "no samples",
     )
     check(
-        "Noisy approach still shows a non-zero speed (noise stripped, pair not invalidated)",
-        bool(noisy) and max(noisy) > 0.0,
-        f"max={max(noisy):.0f} km/h" if noisy else "no samples",
+        "Noisy approach still shows a non-zero speed (pair not invalidated)",
+        bool(noisy) and max(v for v, _ in noisy) > 0.0,
+        detail if noisy else "no samples",
     )
 
-    # Part B — GENUINE fast approach. acc=20 → budget 80 m. ~244 m/fix (0.0022°).
-    # F4: max(0,244-80)=164 → ~84 km/h. Proves F4 strips a NOISE margin, not a km/h clamp.
+    # Part B — GENUINE steady approach. acc=20, ~244 m/fix (0.0022°) every 7 s (~125 km/h)
+    # for 18 fixes (> 120 s): the slope window then holds only this drive, so the shown speed
+    # is the true rate. Proves there is no km/h clamp and nothing subtracted.
+    lat = 53.40
     inject("device_tracker.test_alice", _HOME_LAT, _LON, accuracy=20)
-    inject("device_tracker.test_bob", 53.36, _LON, accuracy=20)
-    time.sleep(7)
-    fast: list[float] = []
-    for lat in (53.3578, 53.3556, 53.3534):
+    t0 = time.monotonic()
+    for _ in range(18):
+        lat -= 0.0022
+        inject("device_tracker.test_alice", _HOME_LAT, _LON, accuracy=20)
         inject("device_tracker.test_bob", lat, _LON, accuracy=20)
         time.sleep(7)
-        v = _speed()
-        if v is not None:
-            fast.append(v)
+    true_kmh = 18 * 0.0022 * 111_195 / (time.monotonic() - t0) * 3.6
+    v = _speed()
     check(
-        "Genuine fast approach shows a non-trivial speed (not clamped to 0 by noise strip)",
-        bool(fast) and max(fast) > 30.0,
-        f"max={max(fast):.0f} km/h" if fast else "no samples",
+        f"Steady fast approach shows the true rate {true_kmh:.0f} km/h (+-10%)",
+        v is not None and abs(v - true_kmh) <= 0.1 * true_kmh,
+        f"{v:.0f} km/h" if v is not None else "missing",
     )
-    check(
-        "Genuine fast approach is still physically plausible",
-        bool(fast) and max(fast) < 200.0,
-        f"max={max(fast):.0f} km/h" if fast else "no samples",
-    )
-
-
-def test_f5_subsecond_rapid_fix_no_speed_spike():
-    section("F5: sub-5s rapid-fix spike (unit-tested; not live-reproducible here)")
-
-    # F5 ignores two REAL fixes arriving < DIRECTION_MIN_INTERVAL_S (5s) apart, which on the
-    # reporter's pair (debounce=0) produced a 510 km/h spike from a GPS jump over a ~1.9s
-    # interval (history (3).csv, 09:01). This devcontainer pair has debounce_s=5, so two
-    # injects less than 5s apart are coalesced/dropped by the debouncer before they reach
-    # the coordinator as distinct fixes — a genuine sub-5s real-fix PAIR cannot be injected
-    # here. The behaviour is proven deterministically by the unit test
-    # test_subsecond_rapid_fix_pair_no_speed_spike (tests/test_coordinator.py), which drives
-    # _calc_pair directly and bypasses the debouncer. Skipped live to avoid a check that is
-    # unsatisfiable by construction in this environment.
-    check("F5 covered by unit test (sub-5s pair not injectable under debounce=5s)", True)
 
 
 def summary():
@@ -359,15 +327,14 @@ def summary():
 
 
 if __name__ == "__main__":
-    print("\nEntity Distance v0.4.6 Smoke Tests — direction/approaching/speed on a real drive")
+    print("\nEntity Distance Smoke Tests — direction/approaching/speed on a real drive")
     print(f"HA: {HA}  slug: {SLUG}\n")
 
     test_sensors_available()
     test_f1_approaching_holds_across_fixless_timer_tick()
-    test_f2_confident_first_fix_vs_marginal_needs_two()
+    test_f2_first_fix_commits_noise_does_not()
     test_f3_blip_preserves_streak()
-    test_f4_approach_speed_strips_noise_not_speed()
-    test_f5_subsecond_rapid_fix_no_speed_spike()
+    test_f4_approach_speed_raw_not_inflated()
 
     ok = summary()
     sys.exit(0 if ok else 1)

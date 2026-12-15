@@ -34,7 +34,7 @@ Track the distance between any two or more entities — people, devices, or zone
 - **Today zone times** — minutes spent in each proximity zone today (Very Near, Near, Medium, Far, Very Far)
 - **Direction Level sensor** — numeric direction: -1 approaching, 0 stationary, 1 diverging
 - **GPS accuracy filter** — a fix with poor accuracy invalidates the pair like a signal loss (default limit 300 m, tolerates normal mobile GPS noise)
-- **Speed filter** — treat physically implausible location jumps as invalid until they become plausible; accuracy-adjusted to ignore GPS bounce in same vehicle
+- **Max speed check** — a GPS fix that jumps further than physically possible from the same device's previous fix is ignored (last values stay); accuracy-adjusted, and timed over that device's own silence so a fix after a flight is accepted
 - **HA 2026.7 compatible** — sensors stay valid when a person is home via WiFi/BT presence scanner (zone coordinate fallback); direction, approach speed and ETA still work for a partner approaching them
 - **Reliability tracking** — require a minimum number of updates (any state or attribute update of the tracker) within a sliding 30-minute window before the 'In Proximity' sensor turns ON
 - **Diagnostic sensors** — GPS accuracy, last update, update count (last 30 min) per tracked entity
@@ -106,11 +106,11 @@ Only shown when "Configure advanced filters" is enabled in Step 2.
 | Max GPS error radius (m) | 300 | Maximum GPS uncertainty radius. A fix with worse accuracy is treated like a signal loss: the pair is marked invalid, its open proximity session closes, and the display grace window starts (see [Signal loss & grace window](#signal-loss--grace-window)). Set to 0 to accept all updates |
 | Wait before reacting (s) | 0 | Wait this many seconds after a location update before recalculating. Updates arriving within the delay are merged into one recalculation (useful when a phone sends several fixes in a row); it does **not** suppress flapping spaced further apart than the delay. 0 = instant |
 | Display grace window (s) | 900 | How long to show last-known sensor values after GPS signal is lost before reporting `unavailable`. Range: 60–3600 s |
-| Max speed filter (km/h) | 1000 | Treat location updates that imply movement faster than this speed as invalid (handled like a signal loss, see above) — catches GPS teleport jumps. Speed is measured from the last time the pair distance moved beyond GPS noise, so a phone that reports rarely is not penalised; a rejected position is re-checked on every update and accepted once it becomes physically plausible. 0 = location filter off; direction, approach speed and ETA still ignore jumps above 1000 km/h |
+| Max speed filter (km/h) | 1000 | Ignores a GPS fix that jumps further than this speed allows, measured from the same device's previous fix over the time it was silent (minus both GPS accuracies). The ignored fix changes nothing; the last values stay and the pair stays valid. After a flight the landing fix is timed over the whole flight, so it is accepted. 0 = off (no jump check at all). Range: 0–2000 km/h |
 | Only trigger when data is reliable | Off | Require enough updates (see below) before turning the 'In Proximity' sensor ON |
 | Updates required for reliability | 3 | Number of updates (any state or attribute update of the tracker, not only a new position) each tracked entity must send within the last 30 minutes (a sliding window) before data is considered reliable. This is a plain count — updates are not checked for being consecutive or consistent with each other. Each update stops counting 30 minutes after it arrived, so a slow tracker drops back to unreliable as soon as fewer than that many updates remain inside the last 30 minutes |
-| GPS silence before freeze (s) | 600 | If all tracked entities stop sending GPS updates for this long, proximity state is frozen. Range: 60–3600 s |
-| Proximity freeze duration (s) | 60 | How long to hold proximity state frozen after GPS silence is detected. Range: 0–300 s |
+| GPS silence before freeze (s) | 600 | If every tracked device in a pair sends no new update for this long, the pair is treated as stopped: In Proximity is frozen for the freeze duration, then Direction shows Stationary, Approach Speed 0 and ETA unknown. The next GPS fix updates them again. Set this above your slowest phone's usual update gap (iPhones often report only every 15 min, so use 1800 s). Range: 60–3600 s |
+| Proximity freeze duration (s) | 60 | How long In Proximity stays frozen after GPS silence is detected, so it does not flap when updates return. Distance and today's zone times keep updating during the freeze. 0 = no freeze. Range: 0–300 s |
 | Max vertical GPS error (m) | 0 (off) | When above 0, a GPS altitude is dropped (altitude sensors show `unknown`) if the device's vertical GPS error exceeds this value. Does not apply to the HA instance elevation used as the `home` fallback. Range: 0–500 m |
 | Same altitude threshold (m) | 5 | Maximum altitude difference for the Same Altitude binary sensor to turn ON. 0 = exact same altitude only. Range: 0–100 m |
 
@@ -171,7 +171,7 @@ Each configured group creates one HA device (the group) with per-pair sub-device
 | Update Count Last N min (Name B) | State or attribute updates received in the last N minutes (sliding window) for entity B — not only position changes; `unknown`/`unavailable` do not count. For a zone, only occupancy (state) changes count | — |
 | State (Name A) | State of entity A (e.g. home, not_home, zone name). `unavailable` once the pair is invalid and outside the display grace window. See [State](#state-entity-a--b) | — |
 | State (Name B) | State of entity B — same rules as State (Name A) | — |
-| Today Unaccounted Time | Today's elapsed minutes minus sum of bucket times — captures invalid ticks (GPS unavailable, filters, resync hold) and pre-setup time on install day; HA downtime is credited to the current zone bucket after a restart, see [Today Unaccounted Time](#today-unaccounted-time) | `duration` |
+| Today Unaccounted Time | Today's elapsed minutes minus sum of bucket times — captures invalid ticks (GPS unavailable, accuracy filter) and pre-setup time on install day; HA downtime is credited to the current zone bucket after a restart, see [Today Unaccounted Time](#today-unaccounted-time) | `duration` |
 | Settings | Diagnostic snapshot: proximity threshold, zone boundaries, debounce. State: `proximity ≤ Xm (zone) · zones vn/n/m/f · debounce Xs`. Full config in attributes; the per-pair sensor also carries `entity_a` / `entity_b`, which the Lovelace cards use to discover pairs (it stays available when the distance sensor goes unavailable) | — |
 
 > GPS Accuracy, GPS Speed, GPS Heading, GPS Vertical Accuracy, Last Update, and Update Count are diagnostic sensors — they are enabled and recorded, and appear under the **Diagnostic** section of the device page (they are left out of auto-generated dashboards).
@@ -302,40 +302,39 @@ These are **diagnostic sensors** (shown under the **Diagnostic** section of the 
 
 ### Direction
 
-Direction compares the distance at the **last real GPS fix** with the distance at the current fix (not the previous 1-minute timer tick). Fixes less than 5 s apart are ignored — the interval keeps accumulating until a fix spans at least 5 s — and timer ticks without a new fix leave the last direction unchanged.
+Each GPS device keeps the fixes it sent in the last 120 s, plus the one just before them. Every fix is timed when it arrived (not when the pair is recalculated, so **Wait before reacting** does not change the result). A fix that repeats the same position counts as a normal fix: the device is still there.
 
-- `|Δdistance| < noise_threshold` → **Stationary**
-- `Δdistance < 0` → **Approaching**
-- `Δdistance > 0` → **Diverging**
+For each side, Entity Distance fits a straight line (least squares) through that side's distance to the other side's current position over its own fixes. The slope of that line is the side's rate. The fixes of the last 120 s are used alone when they show a clear move (at least 2 × their own noise line, see below); otherwise the fix before them is included too, so a tracker that reports every few minutes still gets a rate over its own gap. A zone, or a person home via a presence scanner, is a fixed point with rate 0. The pair rate is the sum of both side rates, so a parked partner that keeps reporting only adds its own flat fixes and never resets the mover.
 
-The stationary threshold is computed per fix from the actual GPS accuracy of both devices: `max(15 m, noise_budget × 0.15)` where `noise_budget` = sum of all four accuracy values (previous + current fix for each entity). Two phones with 10 m accuracy → noise budget 40 m → threshold 15 m (the floor). Two phones with 100 m accuracy → noise budget 400 m → threshold 60 m → GPS jitter is absorbed as Stationary.
+- `|pair rate|` below the noise line → **Stationary**
+- pair rate below 0 → **Approaching**
+- pair rate above 0 → **Diverging**
 
-To suppress indoor GPS flicker, a move only counts as Approaching/Diverging once it is confirmed:
+The noise line per side is `max(15 m, 2 × mean GPS accuracy) / time span of its fixes`. The two sides are combined as root-sum-square, with a floor of 1 km/h. One fix is enough to change Direction; there is no extra confirmation step.
 
-- a move of at least 4 × the threshold commits immediately (the 10 m accuracy example above: 60 m or more);
-- a smaller move must be seen on two consecutive fixes in the same direction; until then Direction stays Stationary (so a 40 m move at 10 m accuracy shows Stationary on the first fix and Approaching on the second).
-
-A move implying more than the speed limit (default 1000 km/h) is treated as a GPS teleport: Direction, Approach Speed and ETA go `unknown` for that fix and the baseline restarts. When **both** sides of a pair are in a zone (e.g. everyone home), there is no relative motion to measure, so Direction reports **Stationary** and Approach Speed `0` rather than unknown.
-
-When **exactly one** side is home via a presence scanner (WiFi/BT, no GPS coordinates — the position is the zone centre), that side is treated as a fixed point: Direction, Approach Speed and ETA work against the other side's GPS, so "someone is driving toward a person who is home" is tracked normally. If a side switches between GPS and scanner (the coordinates jump between a GPS fix and the zone centre), the baseline restarts and Direction stays `unknown` for that update.
+- **Aging:** when either side sends an update, a side that has been silent longer than the time span of its own fixes counts as rate 0. A mover that parks and goes quiet stops counting as moving.
+- **Fix after a long silence:** a fix that arrives after its device sent no accepted fix for **GPS silence before freeze** starts that device's fix list again, and the device counts as rate 0 until its next fix. A rate across hours of silence (a flight, airplane mode) would be an average over the trip, not the motion now.
+- **Silence:** when every tracked device in the pair has sent no update at all for **GPS silence before freeze**, In Proximity is frozen for **Proximity freeze duration**, then Direction shows **Stationary**, Approach Speed `0` and ETA `unknown`. The next GPS fix updates them again. Distance and today's zone times keep counting during the freeze.
+- **Max speed:** a fix that jumps from the same device's previous accepted fix faster than **Max speed (km/h)** allows (over the time that device was silent, minus both GPS accuracies) is ignored: that device stays at its last accepted fix, the pair stays valid and goes on updating from the other side as usual. After a flight the landing fix is timed over the whole flight, so it is accepted. `0` = off.
+- **Bad accuracy:** a fix worse than **Max GPS error radius** is left out and the pair is invalid for that update (see [Signal loss & grace window](#signal-loss--grace-window)).
+- **Both sides in a zone** (e.g. everyone home): Direction is **Stationary** and Approach Speed `0`.
+- **Exactly one side home via a presence scanner** (WiFi/BT, position = zone centre): that side is a fixed point, so "someone is driving toward a person who is home" is tracked normally. When a side switches between GPS and the zone centre, its fix list starts again and Direction keeps its value (no `unknown` flash on the switch). After the switch back to GPS, Approach Speed and ETA are `unknown` until that device's second GPS fix.
 
 ### Approach Speed
 
 ```
-closing_speed_km/h = max(0, |Δdistance_m| − noise_budget_m) / Δtime_s × 3.6
+approach_speed_km/h = |pair rate|
 ```
 
-Computed per real GPS fix (Δ is measured against the previous real fix, at least 5 s earlier), using the same four-accuracy `noise_budget` as the direction threshold — so GPS jitter does not show up as speed. It is `0` when Direction is Stationary or the move is within the noise budget, and keeps its last value between fixes. It is also reported while diverging and then represents the rate of separation.
-
-The speed is the change of the pair distance over the time between real fixes. The interval is measured from the device's own previous report, so a phone that was silent for minutes is not divided by the seconds since the other phone's last fix. It can still spike for one update when a phone's fixes arrive late or in bursts (for example after poor GPS: a long gap, then a quick second fix that carries the whole displacement). Lowering **Max speed (km/h)** to a realistic ground speed (for example 250 for road-only use) turns such an implausible update into `unknown`. An update repeating exactly the same coordinates, as some cloud trackers do, does not restart the speed measurement: it still counts for Last Update and Update Count, but the next real position is measured over the whole time since the previous real one (so a single bad position arriving after a long run of identical re-sends is also measured over that long time and is less likely to be rejected by Max speed). After a Home Assistant restart the first fix of each device only seeds the baseline: Approach Speed and ETA stay `unknown` for that one fix (Direction is still reported).
+The real rate from the slope above, with nothing subtracted. It is also shown while diverging and then is the speed of separation. Between fixes it keeps its last value. When a device that just reported has no rate yet (its first fix after a Home Assistant restart, or right after a zone-centre position), Approach Speed and ETA are `unknown` and Direction keeps its value. An update of the other side alone (for example a zone occupancy change) leaves the shown values as they are.
 
 ### Estimated Arrival Time (ETA)
 
 ```
-eta_minutes = current_distance_m / closing_speed_m/s / 60
+eta_minutes = current_distance_m / approach_speed_m/s / 60
 ```
 
-**Only populated when direction is Approaching and closing speed is at least 1 km/h**; below that (walking-pace GPS jitter) ETA is `unknown` while Approach Speed still shows the value. `None` on the first update, when stationary, or when diverging. Assumes constant speed — no traffic or route awareness. Values are capped at 1440 minutes (24 h), so a flat 1440 means "1 day or more" rather than a real estimate. The sensor also exposes an `eta_status` attribute (`approaching` / `not_approaching` / `stationary`) so a card can show why there is no ETA (`approaching` with no ETA means the approach is below 1 km/h or its speed is not yet known).
+**Only shown when Direction is Approaching and Approach Speed is at least 1 km/h**; otherwise `unknown`. Assumes constant speed — no traffic or route awareness. Capped at 1440 minutes (24 h), so a flat 1440 means "1 day or more". The sensor also has an `eta_status` attribute (`approaching` / `not_approaching` / `stationary`) so a card can show why there is no ETA (`approaching` with no ETA means the approach is below 1 km/h or its speed is not known yet).
 
 ### Proximity Duration
 
@@ -365,7 +364,7 @@ Mirrors `hass.states[entity_id].state` for person, device_tracker and sensor ent
 unaccounted_minutes = ((now − today_midnight).total_seconds() − sum(today_zone_seconds)) / 60
 ```
 
-Measures how many minutes of today are not credited to any zone bucket. Typically caused by the pair being invalidated (GPS unavailable, accuracy filter, speed filter, resync hold) or — on day 1 — by setup happening after midnight (tracking starts mid-day, so the pre-setup hours are legitimately unaccounted by definition).
+Measures how many minutes of today are not credited to any zone bucket. Typically caused by the pair being invalidated (GPS unavailable, accuracy filter) or — on day 1 — by setup happening after midnight (tracking starts mid-day, so the pre-setup hours are legitimately unaccounted by definition).
 
 **Home Assistant downtime is mostly not unaccounted.** The last calculation time is saved and restored, so after a restart the gap since that saved time is credited to a zone bucket: the bucket of the first valid reading, or — if the pair was in proximity when HA stopped — the last saved bucket, together with Proximity Duration and Today Proximity Time. After a restart on a later day the credit starts at midnight. Only invalid ticks, hours before the pair was set up, and any time before the saved timestamp stay unaccounted (a pair that was not in proximity and whose first reading after the restart is invalid gets nothing credited for the downtime). This is intentional (since v0.2.5): the pair is assumed to have stayed where it was last seen.
 
@@ -382,9 +381,11 @@ sensors keep showing the **last known value** for the configured grace window
 flicker. Staleness is still visible via the **Last Update** sensor and the
 **Reliable** binary sensor. The grace window is configurable in Advanced Filters
 (`grace_window_s`, default 900 s). No proximity time is credited while a pair is
-stale. The last distance/direction/speed/ETA are also restored after a Home
+stale. The last distance and direction are also restored after a Home
 Assistant restart, so sensors show their last value immediately rather than
-waiting for the next GPS fix.
+waiting for the next GPS fix. Approach Speed and ETA are not restored: they are
+`unknown` after a restart until a device's second fix gives a real rate (or the
+silence rule shows Stationary).
 
 ---
 
@@ -581,11 +582,11 @@ resources:
 
 Zones (`zone.*`) are supported as either entity in a pair:
 
-- Zones use `latitude`/`longitude` attributes and are fixed points — the GPS accuracy filter does not apply to the zone itself, but the speed filter still checks the other entity's jumps against the zone centre (a person's GPS teleport is rejected)
-- Person-to-zone: direction and ETA work normally (a person at home via a presence scanner counts as a fixed point at the zone centre, so a partner approaching them gets direction and ETA too; the speed filter is skipped for that scanner side because it has no GPS fix)
+- Zones use `latitude`/`longitude` attributes and are fixed points — the GPS accuracy filter does not apply to the zone itself, but the Max speed check still applies to the person's own GPS fixes (a teleport fix is ignored)
+- Person-to-zone: direction and ETA work normally (a person at home via a presence scanner counts as a fixed point at the zone centre, so a partner approaching them gets direction and ETA too; the Max speed check is skipped for that scanner side because it has no GPS fix)
 - Zone-to-zone: distance is static, so only the Distance, Proximity Zone, Proximity Zone Number, Altitude, Elevation Difference and Settings sensors (plus the In Proximity, Reliable, Same Altitude and zone bucket binary sensors) are created — no Direction, Approach Speed, ETA, Same Zone or Approaching
 
-> Movement below the per-fix noise threshold (15 m minimum, rising with GPS accuracy) between updates is classified as stationary — see [Direction](#direction).
+> Movement below the noise line (15 m minimum, rising with GPS accuracy, spread over the time of the recent fixes) is classified as stationary — see [Direction](#direction).
 
 ---
 

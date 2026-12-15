@@ -34,7 +34,9 @@ def _make_coord(
     *,
     max_speed_kmh: float = 200.0,
     max_accuracy_m: float = 300.0,
-    resync_silence_s: float = 600.0,
+    # These scenarios report every 5-60 min: silence is set above that gap, as the help
+    # text asks (a fix after a longer silence starts its slope window again).
+    resync_silence_s: float = 7200.0,
     resync_hold_s: float = 60.0,
     proximity_zone: str = "very_near",
 ):
@@ -47,6 +49,9 @@ def _make_coord(
     )
 
     coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+    coord._fixes = {}
+    coord._rejected = set()
+    coord._resumed = set()
     coord.hass = MagicMock()
     coord.hass.states.get = MagicMock(side_effect=lambda eid: state_map.get(eid))
     coord.hass.states.async_all = MagicMock(
@@ -91,7 +96,6 @@ def _make_coord(
     coord._resync_holding = resync_holding
     coord._resync_hold_until = resync_hold_until
     coord._pending_updates = set()
-    coord._pending_fixes = set()
     coord._store = MagicMock()
     coord._store.async_save = AsyncMock()
     return coord
@@ -105,6 +109,10 @@ def _tick(coord, now: datetime, state_map: dict):
             s for eid, s in state_map.items() if eid.startswith(f"{domain}.")
         ]
     )
+    # Every entity reports on each tick: record its fix as intake does.
+    for eid in coord._entities:
+        if not eid.startswith("zone.") and eid in state_map:
+            coord._record_fix(eid, state_map[eid], now)
     for k, ps in coord._pair_states.items():
         coord._pair_states[k] = coord._calc_pair(
             ps, ps.entity_a_id, ps.entity_b_id, now, {ps.entity_a_id, ps.entity_b_id}
@@ -253,12 +261,12 @@ class TestScenarioCityToCity:
         coord = _make_coord(["person.alice", "zone.home"], state_map)
         _tick(coord, t0, state_map)  # establish baseline
 
-        # First diverging tick — candidate recorded
+        # First move away
         t1 = t0 + timedelta(minutes=15)
         state_map["person.alice"] = make_state("person.alice", 53.1800, -6.2600, accuracy=20)
         _tick(coord, t1, state_map)
 
-        # Second confirming tick — direction commits
+        # Still moving away
         t2 = t0 + timedelta(minutes=30)
         state_map["person.alice"] = make_state("person.alice", 53.1500, -6.2600, accuracy=20)
         _tick(coord, t2, state_map)
@@ -277,12 +285,12 @@ class TestScenarioCityToCity:
         coord = _make_coord(["person.alice", "zone.home"], state_map)
         _tick(coord, t0, state_map)  # baseline at Cork
 
-        # First approaching tick — candidate recorded (moving toward Dublin)
+        # Moving toward Dublin
         t1 = t0 + timedelta(minutes=30)
         state_map["person.alice"] = make_state("person.alice", 52.5000, -7.5000, accuracy=15)
         _tick(coord, t1, state_map)
 
-        # Second confirming tick — direction commits (closer to Dublin)
+        # Closer to Dublin
         t2 = t0 + timedelta(hours=1)
         state_map["person.alice"] = make_state("person.alice", 52.8000, -7.0000, accuracy=15)
         _tick(coord, t2, state_map)
@@ -392,12 +400,12 @@ class TestScenarioTwoPeopleMoving:
         d0 = ps0.distance_m
         assert d0 > 3000  # ~5km apart
 
-        # T+15min: Alice moves toward Bob — first approaching tick (candidate)
+        # T+15min: Alice moves toward Bob
         t1 = t0 + timedelta(minutes=15)
         state_map["person.alice"] = make_state("person.alice", 53.3300, -6.2400, accuracy=15)
         _tick(coord, t1, state_map)
 
-        # T+30min: Alice continues toward Bob — second confirming tick (commits approaching)
+        # T+30min: Alice continues toward Bob
         t2 = t0 + timedelta(minutes=30)
         state_map["person.alice"] = make_state("person.alice", 53.3200, -6.2400, accuracy=15)
         _tick(coord, t2, state_map)
@@ -424,12 +432,12 @@ class TestScenarioTwoPeopleMoving:
         coord = _make_coord(["person.alice", "person.bob"], state_map)
         _tick(coord, t0, state_map)  # establish baseline
 
-        # T+10min: Bob drives away — first diverging tick (candidate)
+        # T+10min: Bob drives away
         t1 = t0 + timedelta(minutes=10)
         state_map["person.bob"] = make_state("person.bob", 53.3000, -6.2000, accuracy=20)
         _tick(coord, t1, state_map)
 
-        # T+15min: Bob continues away — second confirming tick (commits diverging)
+        # T+15min: Bob continues away
         t2 = t0 + timedelta(minutes=15)
         state_map["person.bob"] = make_state("person.bob", 53.2500, -6.1500, accuracy=20)
         _tick(coord, t2, state_map)
@@ -453,7 +461,7 @@ class TestScenarioTwoPeopleMoving:
         state_map["person.alice"] = make_state("person.alice", 53.3499, -6.2604, accuracy=15)
         _tick(coord, t1, state_map)
         ps = _ps(coord, "person.alice", "person.bob")
-        assert ps.direction == "stationary"  # sub-50m delta < STATIONARY_THRESHOLD_M
+        assert ps.direction == "stationary"  # drift inside the GPS noise line
         assert ps.proximity is True
 
 
@@ -482,7 +490,10 @@ class TestScenarioGpsGlitch:
         )
         _tick(coord, t1, state_map)
         ps1 = _ps(coord, "person.alice", "zone.home")
-        # ~250km in 30s = ~30000 km/h >> max_speed_kmh=150 → teleport guard must reject direction
+        # ~250km in 30s = ~30000 km/h >> max_speed_kmh=150: the fix is ignored, the pair
+        # keeps its last values and stays valid.
+        assert ps1.data_valid
+        assert ps1.distance_m < 50
         assert ps1.direction is None
         assert ps1.closing_speed_kmh is None
 

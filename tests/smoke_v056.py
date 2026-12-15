@@ -8,7 +8,7 @@
                no higher than the true distance / time since the previous Alice fix.
 
 Uses the "Test Alice & Home" entry (see smoke_v053). The Alice tracker state and
-zone.home are restored afterwards. Run time ~1 minute.
+zone.home are restored afterwards. Run time ~4 minutes.
 
     python3 tests/smoke_v056.py
 """
@@ -32,6 +32,7 @@ from smoke_v053 import (
     value,
     wait_for,
 )
+from smoke_v055 import kmh
 
 ZONE = "zone.home"
 _STEP = 0.0009  # ~100 m of latitude
@@ -49,9 +50,14 @@ def test_zone_write(zone: Entry, orig_zone: dict) -> None:
     home = orig_zone["attributes"]
     near = home["latitude"] + 0.001  # ~110 m north of the zone centre
     lon = home["longitude"]
-    # Warm-up: seed prev arrival + baseline, then one confident diverging move.
+    # Warm-up: park Alice near home for > 120 s so older fixes (the fixture parks her ~5 km
+    # away) have left the slope window, then one diverging move. The first fix may be
+    # ignored (5 km within seconds of the last one is over Max speed 1000 km/h); 20 s later
+    # the jump is plausible and accepted.
     inject(ALICE, near, lon)
-    time.sleep(settle)
+    time.sleep(settle + 20)
+    inject(ALICE, near, lon)
+    time.sleep(125)
     inject(ALICE, near, lon)
     time.sleep(10)
     inject(ALICE, near + _STEP, lon)
@@ -89,9 +95,9 @@ def test_zone_write(zone: Entry, orig_zone: dict) -> None:
 
     time.sleep(5)
     inject(ALICE, near + 2 * _STEP, lon)
-    bound = 100 / (time.time() - t2) * 3.6 * 1.25  # noise budget only lowers it
+    bound = 100 / (time.time() - t2) * 3.6 * 1.25  # 1.25 = timing slack
     got = wait_for(lambda: (num(speed) or 0) > 0 and value(direction) == "diverging", settle + 10)
-    s = num(speed)
+    s = kmh(speed)
     check("next Alice fix still diverging", got, value(direction))
     check(f"speed sane (0 < v <= {bound:.1f} km/h)", s is not None and 0 < s <= bound, s)
 

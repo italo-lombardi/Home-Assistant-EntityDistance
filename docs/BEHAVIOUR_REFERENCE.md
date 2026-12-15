@@ -1,0 +1,52 @@
+# Behaviour reference (0.5.2)
+
+How 0.5.2 decides Direction, Approach Speed, ETA and the GPS silence freeze.
+Code names are in `coordinator.py` / `const.py` unless another file is named (line numbers change too often to pin).
+
+## Direction
+
+Each GPS device keeps its own recent fixes. Each side gets a rate from those fixes; the pair rate is the sum.
+
+| # | Rule | Code |
+|---|---|---|
+| D1 | Fix list: each GPS device keeps its fixes from the last 120 s plus the one just before, stamped at arrival time (not recalculation time, so debounce does not shift it). A same-position re-send is a normal fix. A fix after the device sent no accepted fix for `resync_silence_s` starts the list again; that single fix counts as rate 0 (no average across a flight or airplane mode). | `_record_fix`, `SLOPE_WINDOW_S` |
+| D2 | A fix worse than Max accuracy is left out, and the pair is invalid for that update. | `_calc_pair` |
+| D3 | Teleport check, one per device: a fix is ignored if its jump from the same device's last accepted fix, minus both accuracies, over that device's own silence, is faster than Max speed. Ignored = that device stays at its last accepted fix; the pair stays valid and goes on with the other side's updates, silence, midnight and counters. Max speed 0 = off. | `_record_fix`, `_calc_pair` |
+| D4 | Side rate = least-squares slope of that side's distance to the other side's current position. The fixes of the last 120 s are used alone when their rate is at least 2 × their own noise line; otherwise the fix before them is included. A zone, or a scanner zone-centre side, has rate 0. Pair rate = sum of side rates. | `_side_rate`, `WINDOW_RATE_TRUST_FACTOR` |
+| D5 | Noise line per side = max(15 m, 2 × mean accuracy) / span of its fixes. Sides combined by root-sum-square, floor 1 km/h. | `STATIONARY_THRESHOLD_FACTOR`, `STATIONARY_THRESHOLD_MIN_M`, `ETA_MIN_SPEED_KMH` |
+| D6 | \|pair rate\| below the line: Stationary. Otherwise Approaching (shrinking) or Diverging (growing). One fix commits; no confirmation step, no holds. | `_calc_pair` |
+| D7 | Aging: when either side sends an update, a side silent longer than the span its rate was measured over counts as rate 0. | `_side_rate` |
+| D8 | Both sides are zones: Stationary, speed 0. | `_calc_pair` |
+| D9 | A scanner zone-centre position empties that device's list. Never compared across a GPS / zone-centre switch; direction is kept on the switch. After the switch back to GPS, speed and ETA are unknown until the device's second GPS fix (S3). The first tick after a restart only records the state. | `_record_fix` |
+| D10 | The 1-minute timer tick alone never adds a fix. | `_async_tick` |
+| D11 | Invalid pair: the last value shows for the grace window (900 s), then the sensor is unavailable. | `_invalidate` |
+| D12 | After a restart, the last direction comes back if it is younger than the grace window; speed and ETA do not (unknown until a rate exists). The fix lists are not saved. | `_async_load_state` |
+
+## Approach Speed and ETA
+
+| # | Rule | Code |
+|---|---|---|
+| S1 | Speed = \|pair rate\| in km/h, nothing subtracted. Also shown while Diverging (speed of separation). | `_speed_kmh` |
+| S2 | Stationary means speed 0. | `_calc_pair` |
+| S3 | The device that just reported has no rate yet (its first fix after a restart, or after a zone-centre position): speed and ETA unknown, direction kept. All pair types. An update of the other side alone (e.g. a zone occupancy change) leaves the shown values alone. | `_calc_pair` |
+| S4 | Between fixes the last speed and ETA stay. | `_calc_pair` |
+| E1 | ETA = distance / speed. Shown only when Approaching and speed is at least 1 km/h. Capped at 1440 min. | `_calc_pair` |
+| E2 | Otherwise the ETA is unknown. Attribute `eta_status`: approaching / stationary / not_approaching. | sensor.py |
+| G1 | GPS Speed sensor: reads the tracker's `speed` attribute. Companion app = m/s. Other trackers learn the unit from 8 samples. | `_extract_speed`, models.py |
+
+## GPS silence freeze and zone time
+
+| # | Rule | Code |
+|---|---|---|
+| H1 | Every trackable device in the pair sends no update (any update counts) for `resync_silence_s` (600 s): proximity is frozen for `resync_hold_s` (60 s). 0 behaves as the help text says. | `_calc_pair` |
+| H2 | During the freeze, distance updates, today's zone time keeps counting every tick, and proximity time too when in proximity. Across midnight the new day starts at midnight (no double counting). | `_calc_pair` |
+| H3 | After silence + freeze (with freeze 0, at once): Direction Stationary, speed 0, ETA unknown. The next GPS fix updates them again. | `_calc_pair` |
+| H4 | Proximity starts at distance ≤ zone limit and ends above it. No margin. | `_calc_pair` |
+| H5 | Each valid tick adds the elapsed time to today's zone bucket. Today counters reset at midnight. | `_calc_pair` |
+| H6 | Restart: today counters come back only on the same day. An open proximity session gets the downtime credited. | `_async_load_state` |
+| H7 | Reliable = each side has 3 or more updates in the last 30 min. A zone always passes. | `_passes` |
+| H8 | The pair goes invalid on: missing entity, unavailable, no coordinates, accuracy above 300 m. (A Max speed jump does not invalidate; it is ignored.) | `_invalidate` |
+
+## Every user-set number is exact
+
+Max speed, Max accuracy, GPS silence and freeze duration are used as set: no hidden caps, floors or fallbacks (Max speed 0 is really off).

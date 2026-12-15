@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.5.2] - 2026-12-15
+
+### Changed
+
+- **Direction:** worked out from each device's own recent movement (last 2 minutes, or its own gap for a tracker that reports less often), so a parked partner that keeps reporting no longer resets a moving one. One fix is enough to change direction.
+- **Approach Speed:** shows the real speed (nothing subtracted); ETA follows it.
+- **Max speed:** a jump is checked against the same device's previous fix over the time it was silent. A rejected fix is ignored for that device only (its last accepted fix is used) instead of blanking the pair; the partner's updates still show. 0 = off, with no hidden limit.
+- **GPS silence:** when every device in a pair stops reporting, the pair shows Stationary, speed 0 and no ETA after the freeze.
+- Clearer help for Max speed, grace window, GPS silence and freeze duration, in all languages.
+
+### Fixed
+
+- **After a flight:** the pair no longer stays blank; the landing fix is accepted. A fix after a device's long silence (GPS silence setting) starts its movement again, so a landing no longer shows the flight's average speed with a near-zero ETA.
+- **Freeze:** today's zone and proximity time keep counting during the proximity freeze, also across midnight.
+- **Restart:** Approach Speed and ETA are not restored as live values; they stay unknown until a device's second fix after the restart, instead of a speed averaged since before the restart. A zone occupancy change no longer blanks a shown speed.
+
 ## [0.5.1] - 2026-12-11
 
 ### Fixed

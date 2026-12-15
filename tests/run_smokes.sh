@@ -56,7 +56,7 @@ v052() {  # arm with a pending debounce, real restart, check the OLD process's l
 
 v054() { "$PY" smoke_v054.py prime && restart_ha && "$PY" smoke_v054.py verify; }
 
-ALL=(v056 v055 v053 v051 v050 v049 v048 v047 v046 v045 v043 v052 v054)
+ALL=(v057 v056 v055 v053 v051 v050 v049 v048 v047 v046 v045 v043 v052 v054)
 for s in "${@:-${ALL[@]}}"; do
   case $s in
     v052) run smoke_v052 v052 ;;

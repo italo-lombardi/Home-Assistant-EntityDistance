@@ -22,7 +22,6 @@ def _coord(hass):
     coord.hass = hass
     coord._unloaded = False
     coord._pending_updates = set()
-    coord._pending_fixes = set()
     coord._calc_pair = lambda ps, *_a: ps
     coord.async_set_updated_data = MagicMock()
     return coord
@@ -36,7 +35,7 @@ async def test_arrival_during_save_is_recalculated(hass, yields):
     batches: list[set[str]] = []
     real_calc = coord._calc_pair
 
-    def calc(ps, a, b, now, pending, fixes):
+    def calc(ps, a, b, now, pending):
         batches.append(set(pending))
         return real_calc(ps)
 

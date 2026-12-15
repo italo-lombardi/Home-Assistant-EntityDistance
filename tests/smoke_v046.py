@@ -4,6 +4,10 @@
 Fix verified: direction must stay 'approaching' between GPS updates and not
 flicker to 'stationary' on the 60-second timer tick.
 
+Since 0.5.2 a side's rate is the slope over its fixes of the last 120 s (plus the one
+before), so earlier positions (another smoke, a restart) would weigh in: settle() first
+parks both for > 120 s so the window holds only parked fixes before each step.
+
 Usage:
     python3 tests/smoke_v046.py
 
@@ -53,6 +57,18 @@ def inject(entity_id, lat, lon, accuracy=10):
     api(f"/states/{entity_id}", method="POST", data={"state": "not_home", "attributes": attrs})
 
 
+def settle(bob_lat):
+    """Park Alice at the base and Bob at bob_lat for > 120 s (re-sent every 20 s).
+
+    Each re-send is nudged by ~0.1 m so HA writes a new state (an identical POST is not a
+    state change) and the parked fixes fill the window.
+    """
+    for i in range(8):
+        inject("device_tracker.test_alice", 53.3498 + i * 1e-6, -6.2603)
+        inject("device_tracker.test_bob", bob_lat + i * 1e-6, -6.2603)
+        time.sleep(20)
+
+
 def state(entity_id):
     try:
         return api(f"/states/{entity_id}")
@@ -93,9 +109,7 @@ def test_direction_approaching_on_gps_update():
     # Step the entities closer in small increments (< 800m per step) to stay
     # under the 1000 km/h teleport-rejection threshold at ~3s inter-update intervals.
     # Each 0.005° latitude ≈ 555m — safely below the speed cap.
-    inject("device_tracker.test_alice", 53.3498, -6.2603)
-    inject("device_tracker.test_bob", 53.3598, -6.2603)  # ~1.1 km apart — baseline
-    time.sleep(5)
+    settle(53.3598)  # ~1.1 km apart — baseline, parked > 120 s
 
     s_before = state(f"sensor.{SLUG}_distance")
     check(
@@ -153,12 +167,9 @@ def test_direction_held_between_gps_updates():
 def test_direction_updates_on_new_gps():
     section("Direction updates correctly when new GPS fix arrives")
 
-    # Establish approaching in two small steps
-    inject("device_tracker.test_alice", 53.3498, -6.2603)
-    inject("device_tracker.test_bob", 53.3598, -6.2603)
-    time.sleep(5)
-    inject("device_tracker.test_bob", 53.3558, -6.2603)  # move closer
-    time.sleep(5)
+    # Bob parked ~670 m away for > 120 s (the earlier back-and-forth steps leave the
+    # slope window), then one step away.
+    settle(53.3558)
 
     # Move bob 0.004° away — new GPS fix should update direction to diverging
     inject("device_tracker.test_bob", 53.3598, -6.2603)

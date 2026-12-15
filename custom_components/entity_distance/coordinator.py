@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 import itertools
 import logging
+import math
+import statistics
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
@@ -47,7 +49,6 @@ from .const import (
     CONF_ZONE_MID_M,
     CONF_ZONE_NEAR_M,
     CONF_ZONE_VERY_NEAR_M,
-    CONFIDENT_MOVE_FACTOR,
     DEFAULT_ALTITUDE_ALIGNED_THRESHOLD_M,
     DEFAULT_DEBOUNCE_S,
     DEFAULT_GRACE_WINDOW_S,
@@ -66,14 +67,15 @@ from .const import (
     DEFAULT_ZONE_VERY_NEAR_M,
     DIRECTION_APPROACHING,
     DIRECTION_DIVERGING,
-    DIRECTION_MIN_INTERVAL_S,
     DIRECTION_STATIONARY,
     DOMAIN,
     ETA_MIN_SPEED_KMH,
     MAX_TRACKER_SPEED_KMH,
     MIN_CALC_ELAPSED_S,
+    SLOPE_WINDOW_S,
     STATIONARY_THRESHOLD_FACTOR,
     STATIONARY_THRESHOLD_MIN_M,
+    WINDOW_RATE_TRUST_FACTOR,
 )
 from .models import GroupData, PairState, SpeedUnitDetector, count_in_window, pair_key
 
@@ -82,23 +84,6 @@ _LOGGER = logging.getLogger(__name__)
 
 def _is_zone(state: State) -> bool:
     return state.entity_id.startswith("zone.")
-
-
-def _same_position(old_state: State | None, new_state: State | None) -> bool:
-    """True when both states carry numeric, exactly equal latitude/longitude and equal state.
-
-    Anything else (missing/non-numeric coordinates, no old state) is a normal fix.
-    A zone's state is its occupancy count, not a position: only its coordinates count.
-    """
-    if old_state is None or new_state is None:
-        return False
-    if old_state.state != new_state.state and not new_state.entity_id.startswith("zone."):
-        return False
-    for key in ("latitude", "longitude"):
-        old, new = old_state.attributes.get(key), new_state.attributes.get(key)
-        if not isinstance(old, (int, float)) or not isinstance(new, (int, float)) or old != new:
-            return False
-    return True
 
 
 def _is_home_zone(state: State) -> bool:
@@ -453,8 +438,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         )
 
         self._pending_updates: set[str] = set()
-        # Subset with a position fix in the batch (a same-position re-send is not one).
-        self._pending_fixes: set[str] = set()
+        # Per-entity real fixes (arrival time, lat, lon, accuracy) for the slope window,
+        # and entities whose latest fix broke Max speed. Transient.
+        self._fixes: dict[str, list[tuple[datetime, float, float, float | None]]] = {}
+        self._rejected: set[str] = set()
+        # Entities whose window restarted after a silence (single fix counts as rate 0).
+        self._resumed: set[str] = set()
         self._store: Store = Store(hass, 1, f"{DOMAIN}_group_state_{entry.entry_id}")
 
     @property
@@ -595,37 +584,24 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # entity (O(1) via reverse index). Counters track valid raw arrivals,
         # decoupled from the calc-pair hold/skip logic — so users see
         # update_count and last_update move together for valid observations.
-        # A same-position update (identical coordinates) is still an update and still
-        # triggers a recalc (~0 delta, so direction settles), but it is not a position
-        # fix for the speed clock: a tracker re-sending a stale location must not make the
-        # later real displacement be divided by the short time since the re-send.
-        is_fix = not _same_position(old_state, new_state)
-        first_of_batch = entity_id not in self._pending_updates
         for k in self._entity_to_pairs.get(entity_id, []):
             ps = self._pair_states[k]
             if entity_id == ps.entity_a_id:
-                if first_of_batch:
-                    ps.prev_update_a = ps.last_pos_update_a
-                if is_fix:
-                    ps.last_pos_update_a = now
                 if not zone_attr_only:
                     ps.last_update_a = now
                 if is_valid_arrival:
                     ps.updates_a.append(now)
                     count_in_window(ps.updates_a, now, self._updates_window_s)
             else:
-                if first_of_batch:
-                    ps.prev_update_b = ps.last_pos_update_b
-                if is_fix:
-                    ps.last_pos_update_b = now
                 if not zone_attr_only:
                     ps.last_update_b = now
                 if is_valid_arrival:
                     ps.updates_b.append(now)
                     count_in_window(ps.updates_b, now, self._updates_window_s)
+        # Every valid arrival is a sample, a same-position re-send included.
+        if is_valid_arrival and not entity_id.startswith("zone."):
+            self._record_fix(entity_id, new_state, now)
         self._pending_updates.add(entity_id)
-        if is_fix:
-            self._pending_fixes.add(entity_id)
         self.hass.async_create_task(self._debouncer.async_call())
 
     async def async_recalculate(self) -> None:
@@ -636,16 +612,14 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             return
         now = dt_util.now()
         pending = set(self._pending_updates)
-        fixes = set(self._pending_fixes)
         self._pending_updates.clear()
-        self._pending_fixes.clear()
 
         pair_states_out: dict[tuple[str, str], PairState] = {}
 
         for k, ps in self._pair_states.items():
             entity_a = ps.entity_a_id
             entity_b = ps.entity_b_id
-            pair_states_out[k] = self._calc_pair(ps, entity_a, entity_b, now, pending, fixes)
+            pair_states_out[k] = self._calc_pair(ps, entity_a, entity_b, now, pending)
 
         self._pair_states = pair_states_out
 
@@ -687,6 +661,84 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             self._debouncer.async_cancel()
             await self._debouncer.async_call()
 
+    def _record_fix(self, entity_id: str, state: State, now: datetime) -> None:
+        """Add a real position fix (stamped at its arrival) to the entity's slope window.
+
+        A scanner zone-centre position is a fixed point: it wipes the window. A fix over
+        max accuracy is left out. A fix further from the entity's last accepted fix than
+        Max speed allows (beyond both GPS accuracies) is rejected and marks the entity: it
+        is ignored and its pairs use the entity's last accepted fix until a plausible fix
+        arrives (judged over its own silence). A fix after the device was silent for
+        resync_silence_s starts the window again: the device was treated as stopped, and
+        a rate across that gap is an average over hours (a flight), not its motion now.
+        """
+        coords, fallback = _resolve_coords(state, self.hass)
+        h = self._fixes.setdefault(entity_id, [])
+        if coords is None or fallback:
+            h.clear()
+            self._rejected.discard(entity_id)
+            self._resumed.discard(entity_id)
+            return
+        lat, lon, acc = coords
+        if acc is not None and 0 < self._max_accuracy_m < acc:
+            # The latest fix is this one (the pair shows invalid), not a rejected one.
+            self._rejected.discard(entity_id)
+            return
+        if h and self._max_speed_kmh > 0:
+            t0, lat0, lon0, acc0 = h[-1]
+            jump = ha_distance(lat0, lon0, lat, lon)
+            allowed = self._max_speed_kmh / 3.6 * (now - t0).total_seconds()
+            if jump is not None and jump - (acc0 or 0.0) - (acc or 0.0) > allowed:
+                self._rejected.add(entity_id)
+                return
+        self._rejected.discard(entity_id)
+        self._resumed.discard(entity_id)
+        if h and 0 < self._resync_silence_s <= (now - h[-1][0]).total_seconds():
+            h.clear()
+            self._resumed.add(entity_id)
+        h.append((now, lat, lon, acc))
+        # Keep the last SLOPE_WINDOW_S of fixes plus the one just before them.
+        while len(h) > 2 and (now - h[1][0]).total_seconds() > SLOPE_WINDOW_S:
+            h.pop(0)
+
+    def _side_rate(
+        self, entity_id: str, lat: float, lon: float, now: datetime
+    ) -> tuple[float, float] | None:
+        """(slope, noise) in m/s of the distance from this entity's own fixes to (lat, lon).
+
+        Least-squares slope, each fix at its arrival time. Noise = the slope GPS error
+        alone could fake: max(15 m, 2 x mean accuracy) over the span. The fixes of the
+        last SLOPE_WINDOW_S alone are used when they show a clear move (rate at least
+        WINDOW_RATE_TRUST_FACTOR x their own noise line); otherwise the older fix before
+        them is included, so a sparse tracker spans its own gap. (0, 0) for the single
+        fix after a silence (still treated as stopped). None with fewer than 2 fixes
+        (first fix since restart or since a zone-centre position) or no time span.
+        """
+        h = self._fixes.get(entity_id) or []
+        if len(h) == 1 and entity_id in self._resumed:
+            return 0.0, 0.0
+        ts = [(x[0] - h[-1][0]).total_seconds() for x in h]
+        ds = [ha_distance(x[1], x[2], lat, lon) for x in h]
+        if len(h) < 2 or ts[0] >= 0 or None in ds:
+            return None
+
+        def fit(i: int) -> tuple[float, float]:
+            acc = statistics.fmean(x[3] or 0.0 for x in h[i:])
+            noise_m = max(STATIONARY_THRESHOLD_MIN_M, STATIONARY_THRESHOLD_FACTOR * acc)
+            return statistics.linear_regression(ts[i:], ds[i:]).slope, noise_m / -ts[i]
+
+        # Evidence ages out: silent for longer than the span it was measured over, the
+        # side is no longer known to move (a mover that parked and went quiet).
+        if (now - h[-1][0]).total_seconds() > -ts[0]:
+            return 0.0, fit(0)[1]
+        # The window is the side's own (the SLOPE_WINDOW_S before its latest fix, as kept
+        # by _record_fix), so its rate does not change with the time it is read at.
+        if -ts[0] > SLOPE_WINDOW_S and len(h) > 2 and ts[1] < 0:
+            rate = fit(1)
+            if abs(rate[0]) >= WINDOW_RATE_TRUST_FACTOR * rate[1]:
+                return rate
+        return fit(0)
+
     def _speed_kmh(
         self,
         src: State,
@@ -727,11 +779,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         entity_b: str,
         now: datetime,
         pending: set[str],
-        fixes: set[str] | None = None,
     ) -> PairState:
-        # fixes: pending entities with a real position fix (default: all of pending).
-        if fixes is None:
-            fixes = pending
         k = pair_key(entity_a, entity_b)
         state_a = self.hass.states.get(entity_a)
         state_b = self.hass.states.get(entity_b)
@@ -782,22 +830,6 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             ps.last_error = reason
             ps.prev_calc_time = None
             ps.prev_distance_m = None
-            # F3: a 1-tick blip (person flips not_home/unknown and back) while the pair
-            # still has recent valid data to display must NOT wipe the direction streak —
-            # otherwise every mid-drive zone-name oscillation restarts the N=2 hysteresis
-            # from zero and approaching never latches. Preserve the candidate + the
-            # last-fix baseline while inside the display grace window (distance_m present);
-            # only reset when there is no prior data to carry (genuine cold/invalid state)
-            # or the grace window has expired (K13: a baseline hours old would turn the
-            # first fix after a long outage into a bogus tiny closing speed / 1440 min ETA).
-            # stale_since is None on the first invalid tick, which is still in grace.
-            if ps.distance_m is None or (
-                ps.stale_since is not None and not self.is_within_grace(ps, now)
-            ):
-                ps.direction_candidate = None
-                ps.direction_candidate_count = 0
-                ps.last_fix_distance_m = None
-                ps.last_fix_time = None
             # Display grace: if the pair had valid data, keep showing it (distance_m,
             # direction, etc. are intentionally NOT cleared above) for GRACE_WINDOW_S
             # before sensors report unknown. Display-only — data_valid stays False so
@@ -806,9 +838,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # sensors don't flip off on a blip.
             if ps.distance_m is not None and ps.stale_since is None:
                 ps.stale_since = now
-            # If a resync hold was active but has already expired, clear it now so
-            # that the recovery tick does not see hold_just_expired=True and bypass
-            # the N=2 direction hysteresis on the first fix after unavailability.
+            # If a resync hold was active but has already expired, clear it now.
             hold_until = self._resync_hold_until.get(k)
             if self._resync_holding.get(k, False) and (hold_until is None or now >= hold_until):
                 self._resync_holding[k] = False
@@ -838,6 +868,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         if coords_a is None or coords_b is None:
             return _invalidate("coord_extraction_failed")
 
+        # A fix rejected by Max speed is ignored for that device only: its last accepted
+        # fix stands in, and the pair goes on with the partner's updates as usual.
+        if entity_a in self._rejected:
+            coords_a = self._fixes[entity_a][-1][1:]
+        if entity_b in self._rejected:
+            coords_b = self._fixes[entity_b][-1][1:]
         lat_a, lon_a, acc_a = coords_a
         lat_b, lon_b, acc_b = coords_b
 
@@ -894,269 +930,46 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             f"{acc_b:.1f}m" if acc_b is not None else "none",
         )
 
-        # Noise budget = uncertainty of the DELTA |dist_now - dist_base|, which combines both
-        # endpoints: the baseline's fixes (ps.accuracy_a/b, last tick's) and the current
-        # fixes (acc_a/b). All four terms are correct error propagation — not a
-        # double-count. Do not drop the ps.accuracy_* endpoints.
-        # ponytail: linear sum is the conservative worst-case bound. Upgrade path if a real
-        # teleport ever slips through: math.hypot(a,b,c,d) — quadrature is the
-        # statistically-correct combination for independent GPS errors (~half the budget →
-        # tighter gate). Not done now: no evidence the gate is too loose, and tighter risks
-        # false-rejecting genuine bounce (correlated urban-canyon errors violate independence).
-        noise_budget_m = (
-            (ps.accuracy_a or 0.0) + (ps.accuracy_b or 0.0) + (acc_a or 0.0) + (acc_b or 0.0)
-        )
-        # Previous arrival (+debounce, so it lines up with a calc stamp) of each pending
-        # GPS-moving side. A zone side's previous update is its last occupancy change,
-        # possibly hours old, and says nothing about how long the moving device was silent.
-        _prev_arrivals = [
-            pu + timedelta(seconds=self._debounce_s)
-            for pu, e, z in (
-                (ps.prev_update_a, entity_a, is_zone_a),
-                (ps.prev_update_b, entity_b, is_zone_b),
-            )
-            if pu is not None and e in fixes and not z
-        ]
-        # K12: the baseline is the last point the pair distance MOVED beyond the noise budget
-        # (speed_base_*), not the previous calc. prev_calc_time is re-stamped by every
-        # fix-less 1-min tick and by every update of the other device, so a sparse real fix
-        # (phone silent for minutes, then a 10 km jump) was divided by the seconds since
-        # the last tick: implied ~1200 km/h for a real 60 km/h move → false `speed_filter`
-        # rejection (and a teleport landing <5 s after a tick skipped the filter entirely).
-        # ED-B13: a real zone.* side is a fixed point, so a person's teleport vs the zone
-        # centre is a genuine measurement and is filtered. Only a scanner zone-fallback side
-        # (no GPS, coordinates swap between GPS and zone centre) skips the filter.
-        if (
-            not zone_fallback_a
-            and not zone_fallback_b
-            and ps.speed_base_distance_m is not None
-            and ps.speed_base_time is not None
-            and self._max_speed_kmh > 0
-            and abs(dist_m - ps.speed_base_distance_m) > noise_budget_m
-        ):
-            # The baseline is re-stamped by EITHER device moving the pair distance, so a
-            # device that was silent and now reports is measured over its own silence
-            # (its arrival before this batch), not the other device's last update.
-            base_time = min([ps.speed_base_time, *_prev_arrivals])
-            delta_s = max(0.0, (now - base_time).total_seconds())
-            if delta_s >= 5.0:
-                adjusted_delta_m = abs(dist_m - ps.speed_base_distance_m) - noise_budget_m
-                implied_speed_kmh = adjusted_delta_m / delta_s * 3.6
-                if implied_speed_kmh > self._max_speed_kmh:
-                    _LOGGER.debug(
-                        "entity_distance: speed filter rejected pair (%s, %s) — "
-                        "%.1f km/h (raw %.1f km/h, noise_budget %.0fm) > max %.1f km/h",
-                        entity_a,
-                        entity_b,
-                        implied_speed_kmh,
-                        abs(dist_m - ps.speed_base_distance_m) / delta_s * 3.6,
-                        noise_budget_m,
-                        self._max_speed_kmh,
-                    )
-                    # The baseline is deliberately NOT advanced: while the bad state
-                    # persists, each recalculation re-evaluates it against the growing
-                    # elapsed time, so it is accepted only once it is physically plausible.
-                    return _invalidate("speed_filter")
-
         direction: str | None = None
         closing_speed_kmh: float | None = None
         eta_minutes: float | None = None
-        direction_teleport_rejected = False
-        # A fixed scanner zone-fallback side cannot have moved, so its keepalive is not a fix:
-        # with exactly one such side only the other (GPS) side counts (else delta=0 -> false
-        # stationary + baseline/hysteresis reset). Both-GPS and both-fallback keep old rule.
-        # A real zone.* side is a fixed point too: its occupancy changes and attribute-only
-        # writes are not position fixes, so they must not re-run direction or re-stamp the
-        # speed baseline (observed: a zone.home write gave a false stationary and a bogus
-        # 7.6 km/h on the next real fix). An edited zone moves its coordinates (a real fix).
-        _reported = {
-            e
-            for e, st in ((entity_a, state_a), (entity_b, state_b))
-            if e in pending and (e in fixes or not _is_zone(st))
-        }
-        if zone_fallback_a != zone_fallback_b:
-            has_new_fix = (entity_b if zone_fallback_a else entity_a) in _reported
-        else:
-            has_new_fix = bool(_reported)
-        # F5: True once a real-fix delta spanned a physically meaningful interval
-        # (>= DIRECTION_MIN_INTERVAL_S). Stays False on the first-ever fix (no baseline)
-        # and on a too-short rapid-fix pair — both leave direction held and the baseline
-        # un-advanced so the interval accumulates to the next fix.
-        _fix_interval_ok = False
-        _hold_until = self._resync_hold_until.get(k)
-        hold_just_expired = (
-            self._resync_holding.get(k, False) and _hold_until is not None and now >= _hold_until
-        )
-
-        # ED-B12: with exactly one scanner zone-fallback side that side is a fixed point
-        # (zone centre), so direction works against the other side's GPS. A change of the
-        # fallback flags since the baseline (GPS <-> zone-centre coordinates looks like a
-        # teleport) drops the baseline: no direction this tick, the next fix re-seeds it.
-        _fallback = (zone_fallback_a, zone_fallback_b)
-        _fallback_changed = _fallback != ps.last_fix_fallback
-        if _fallback_changed:
-            ps.last_fix_fallback = _fallback
-            ps.last_fix_distance_m = None
-            ps.last_fix_time = None
-            ps.direction_candidate = None
-            ps.direction_candidate_count = 0
-
-        if (
-            not (zone_fallback_a and zone_fallback_b)
-            and ps.last_fix_distance_m is not None
-            and ps.last_fix_time is not None
-        ):
-            # F1: delta is measured against the LAST REAL GPS FIX, not prev_* (which a
-            # fix-less 1-min timer tick overwrites every minute). A sparse fix compared
-            # against a seconds-old timer tick gave delta_s≈seconds for a minutes-long
-            # real gap → implied speed inflated ~20× (observed 611 km/h) and the move
-            # looked too small to leave stationary. Spanning the true inter-fix interval
-            # fixes both the speed and the direction.
-            delta_m = dist_m - ps.last_fix_distance_m
-            # The pair distance only moves when the MOVING device reports, but last_fix_time
-            # is re-stamped by a fix of EITHER device. A device silent for minutes whose
-            # first fix follows the other one's ~0-delta fix would otherwise carry its whole
-            # gap's displacement over a few seconds (observed 332 km/h for a real 26 km/h).
-            # Same per-device silence correction as the K12 speed filter below: measure from
-            # the older of the baseline and the pending device's previous arrival.
-            delta_s = max(0.0, (now - min([ps.last_fix_time, *_prev_arrivals])).total_seconds())
-            # First fix of a device after a restart (prev_update is transient) while the
-            # OTHER device already seeded the baseline: its silence is unknown, so the
-            # displacement cannot be turned into a speed. Direction stays; speed/ETA unknown.
-            _speed_unknown = any(
-                e in fixes and not z and pu is None and other is not None and not zo
-                for pu, e, z, other, zo in (
-                    (ps.prev_update_a, entity_a, is_zone_a, ps.last_update_b, is_zone_b),
-                    (ps.prev_update_b, entity_b, is_zone_b, ps.last_update_a, is_zone_a),
-                )
-            )
-
-            # F5: ignore a too-short real-fix interval. Two genuine fixes a second or two
-            # apart (rapid trackers / debounce=0) usually carry a GPS position jump that,
-            # divided by the tiny interval, fabricates an impossible speed (observed
-            # 510 km/h over a 1.9s pair). Below DIRECTION_MIN_INTERVAL_S we compute nothing
-            # and (crucially) do NOT advance last_fix_* below, so the interval ACCUMULATES
-            # until the next fix spans a physically meaningful window. Mirrors the sub-5s
-            # floor the speed/teleport filter already applies (~L699).
-            _fix_interval_ok = delta_s >= DIRECTION_MIN_INTERVAL_S
-
-            if _fix_interval_ok:
-                implied_speed_kmh = abs(delta_m / delta_s) * 3.6
-                # ponytail: closing_speed uses distance-delta, not GPS speed+heading
-                # vector projection. Vector approach needs tick-1 GPS speed/heading
-                # (absent when stationary or missing on many trackers) plus fallback
-                # to delta anyway — net complexity increase for marginal gain.
-                # Use configured limit when set; fall back to DEFAULT_MAX_SPEED_KMH so
-                # disabling the speed filter (max_speed_kmh=0) still rejects teleports
-                # for direction computation on zone-vs-person pairs.
-                direction_speed_cap = (
-                    self._max_speed_kmh if self._max_speed_kmh > 0 else DEFAULT_MAX_SPEED_KMH
-                )
-                if implied_speed_kmh > direction_speed_cap:
-                    direction_teleport_rejected = True
-
-            # Only compute direction when a real GPS fix arrived for this pair, or when a
-            # resync hold just expired. Fix-less timer ticks leave ps.direction untouched
-            # (L844 gate) so the last committed direction HOLDS between sparse fixes.
-            if (
-                _fix_interval_ok
-                and not direction_teleport_rejected
-                and (has_new_fix or hold_just_expired)
-            ):
-                # Per-tick stationary threshold: scale with the noise budget of this
-                # specific pair of fixes. Two devices with acc=10m → budget=40m →
-                # threshold=20m → 40m real movement registers. Two devices with acc=150m
-                # → budget=600m → threshold=300m → noise absorbed honestly.
-                # ps.accuracy_a/b may be stale if a resync hold just expired (hold path
-                # returns early before writing accuracy). Fall back to current acc_a/b so
-                # the first post-hold tick uses a full budget instead of old+new mix.
-                # A scanner zone-fallback side is a fixed point: its zone radius is not
-                # motion noise, so it contributes nothing to the budget.
-                _cur_acc_a = None if zone_fallback_a else acc_a
-                _cur_acc_b = None if zone_fallback_b else acc_b
-                _prev_acc_a = ps.accuracy_a if ps.accuracy_a is not None else _cur_acc_a
-                _prev_acc_b = ps.accuracy_b if ps.accuracy_b is not None else _cur_acc_b
-                _tick_noise_budget = (
-                    (_prev_acc_a or 0.0)
-                    + (_prev_acc_b or 0.0)
-                    + (_cur_acc_a or 0.0)
-                    + (_cur_acc_b or 0.0)
-                )
-                _stationary_threshold = max(
-                    STATIONARY_THRESHOLD_MIN_M,
-                    _tick_noise_budget * STATIONARY_THRESHOLD_FACTOR,
-                )
-                if abs(delta_m) < _stationary_threshold:
-                    direction = DIRECTION_STATIONARY
-                elif delta_m < 0:
-                    direction = DIRECTION_APPROACHING
-                else:
-                    direction = DIRECTION_DIVERGING
-
-                # Hysteresis: require 2 consecutive GPS fixes agreeing on approaching or
-                # diverging before committing. A single oscillating indoor-GPS tick is
-                # suppressed to stationary. hold_just_expired is exempt — the resync
-                # baseline recovery tick must commit direction immediately.
-                # F2: an unambiguous move (|delta| ≥ CONFIDENT_MOVE_FACTOR × threshold)
-                # commits on the first fix — a real drive should not wait for a 2nd fix
-                # that sparse/jittery GPS may never deliver cleanly. The N=2 wait is kept
-                # only for marginal near-threshold moves, which is exactly the indoor
-                # oscillation case 0.4.6 targeted (±48m noise stays < the confident cutoff
-                # for typical acc, so it is still suppressed). See direction_hysteresis.md.
-                _confident_move = abs(delta_m) >= CONFIDENT_MOVE_FACTOR * _stationary_threshold
-                # ponytail: N=2 confirms two same-direction raw verdicts but not net
-                # displacement. Two correlated same-direction GPS drifts at a parked
-                # arrival (each above threshold, below the confident cutoff) can reach
-                # count==2 and commit a false approaching/diverging. Not observed in live
-                # logs (alternation reset the counter); a fix (net-displacement gate from a
-                # candidate-start anchor) touches the speed/teleport delta_m path, so
-                # deferred until it actually reproduces. See direction_hysteresis.md.
-                if (
-                    direction in (DIRECTION_APPROACHING, DIRECTION_DIVERGING)
-                    and not hold_just_expired
-                    and not _confident_move
-                ):
-                    if ps.direction_candidate == direction:
-                        ps.direction_candidate_count += 1
-                    else:
-                        ps.direction_candidate = direction
-                        ps.direction_candidate_count = 1
-                    if ps.direction_candidate_count < 2:
-                        direction = DIRECTION_STATIONARY
-                else:
-                    ps.direction_candidate = None
-                    ps.direction_candidate_count = 0
-
-                # F4: displayed closing speed is computed from the noise-budget-adjusted
-                # delta, not the raw delta. implied_speed_kmh (the raw rate) is used only
-                # for the teleport cap above; a single noisy fix (tens of metres of GPS
-                # jitter over a short real interval) would otherwise show a physically
-                # indefensible closing speed even after F1 corrects delta_s. Subtract the
-                # same per-tick noise budget the stationary threshold uses, floor at 0.
-                if direction == DIRECTION_STATIONARY:
-                    closing_speed_kmh = 0.0
-                elif not _speed_unknown:
-                    _adjusted_delta_m = max(0.0, abs(delta_m) - _tick_noise_budget)
-                    closing_speed_kmh = _adjusted_delta_m / delta_s * 3.6
-                    # Below walking pace the ETA is GPS jitter divided by ~0 (observed
-                    # 56 min at 0.2 km/h): leave it unknown. Approach Speed still shows.
-                    if (
-                        direction == DIRECTION_APPROACHING
-                        and closing_speed_kmh >= ETA_MIN_SPEED_KMH
-                    ):
-                        closing_speed_m_per_s = closing_speed_kmh / 3.6
-                        eta_minutes = dist_m / closing_speed_m_per_s / 60
-                        eta_minutes = min(eta_minutes, 1440.0)
-
-        # Both sides zone-based (e.g. everyone home) with no motion measured: the
-        # pair is genuinely stationary relative to each other. Report stationary/0
-        # instead of leaving direction unknown. Skipped when a teleport was rejected
-        # (that intentionally leaves direction None for a fresh baseline next tick).
-        if direction is None and not direction_teleport_rejected and is_zone_a and is_zone_b:
+        # Direction / Approach Speed / ETA: one estimator. Each GPS side's rate is the
+        # least-squares slope of the distance from its own recent fixes to the other side's
+        # current position; zones and scanner zone-centre sides are fixed (rate 0). The pair
+        # rate is their sum. A side that did not report keeps its rate, so a parked
+        # partner's fix adds only its own ~0 slope and never resets the mover's motion.
+        if is_zone_a and is_zone_b:
             direction = DIRECTION_STATIONARY
             closing_speed_kmh = 0.0
-            ps.direction_candidate = None
-            ps.direction_candidate_count = 0
+        elif {entity_a, entity_b} & pending:
+            sides = [
+                (e, self._side_rate(e, la, lo, now))
+                for e, z, la, lo in (
+                    (entity_a, is_zone_a, lat_b, lon_b),
+                    (entity_b, is_zone_b, lat_a, lon_a),
+                )
+                if not z
+            ]
+            rates = [r for _, r in sides if r is not None]
+            if any(r is None and e in pending for e, r in sides):
+                # A GPS side reporting with no rate yet (first fix since restart or since a
+                # zone-centre position): its motion is unknown, so speed/ETA are too;
+                # direction kept. Only the reporting side counts: a zone's occupancy
+                # update leaves the shown values alone.
+                ps.closing_speed_kmh = ps.eta_minutes = None
+            elif rates:
+                rate = sum(r[0] for r in rates)
+                # Still: inside the GPS noise line, or slower than ETA_MIN_SPEED_KMH (1 km/h,
+                # under any walking pace: drift, not travel).
+                noise = max(math.hypot(*(r[1] for r in rates)), ETA_MIN_SPEED_KMH / 3.6)
+                if abs(rate) < noise:
+                    direction = DIRECTION_STATIONARY
+                    closing_speed_kmh = 0.0
+                else:
+                    direction = DIRECTION_APPROACHING if rate < 0 else DIRECTION_DIVERGING
+                    closing_speed_kmh = abs(rate) * 3.6
+                    if direction == DIRECTION_APPROACHING:
+                        eta_minutes = min(dist_m / abs(rate) / 60, 1440.0)
 
         was_proximity = ps.proximity
 
@@ -1169,75 +982,14 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         ps.last_bucket = calc_bucket(dist_m, self._bucket_thresholds)
         ps.prev_distance_m = dist_m
         ps.prev_calc_time = now
-        # K12: speed-filter baseline moves only on movement beyond the noise budget; a scanner
-        # zone-fallback side makes the distance a centroid value, so drop the baseline.
-        if zone_fallback_a or zone_fallback_b:
-            ps.speed_base_distance_m = None
-            ps.speed_base_time = None
-        elif (
-            ps.speed_base_distance_m is None
-            or abs(dist_m - ps.speed_base_distance_m) > noise_budget_m
-        ):
-            ps.speed_base_distance_m = dist_m
-            ps.speed_base_time = now
-        elif (
-            _arrivals := [
-                lu
-                for lu, st in ((ps.last_pos_update_a, state_a), (ps.last_pos_update_b, state_b))
-                if not _is_zone(st)
-            ]
-        ) and None not in _arrivals:
-            # Still within noise: the distance is confirmed unchanged as of the OLDER of
-            # the devices' last arrivals (a real zone side's arrivals are occupancy changes, not position fixes, so it is left out).
-            # A silent device keeps that stamp old (sparse fix case stays measurable over the
-            # full gap); devices that keep reporting a still pair keep the baseline fresh, so
-            # a later bogus jump is judged against minutes, not hours of stillness.
-            ps.speed_base_time = max(ps.speed_base_time, min(_arrivals))
-        # F1: advance the direction/speed baseline ONLY on a real fix (or hold expiry),
-        # never on a fix-less timer tick — so the next fix's delta spans the true
-        # inter-fix interval, not the seconds since the last timer tick.
-        # F5: on a too-short real-fix interval, do NOT advance the baseline either — let
-        # the interval accumulate so the NEXT fix spans a meaningful window. Always seed on
-        # the first-ever fix (no baseline yet) and on a hold-expiry recovery tick.
-        _seed_baseline = ps.last_fix_time is None or hold_just_expired
-        if (has_new_fix and (_fix_interval_ok or _seed_baseline)) or hold_just_expired:
-            ps.last_fix_distance_m = dist_m
-            ps.last_fix_time = now
-        # Write direction/speed on exactly the ticks that carry a real verdict:
-        #   - direction is not None: a meaningful compute happened (a real fix on an interval
-        #     >= DIRECTION_MIN_INTERVAL_S always sets a value; a good-interval hold-expiry
-        #     commits here too). Covers the normal path and the "commit immediately" exemption.
-        #   - direction_teleport_rejected: intentionally clears to None (fresh baseline next tick).
-        #   - the fallback flags changed (GPS <-> scanner zone centre): no motion delta can be
-        #     derived on that tick. Clear the stale verdict so a pair that arrives home does not
-        #     DISPLAY a frozen "approaching / N km/h" for the whole dwell.
-        # Deliberately NOT written on: a too-short rapid-fix pair (hold the last direction like a
-        # timer tick — including a sub-5s hold-expiry, which must NOT clobber to None), and a
-        # fix-less timer tick. `hold_just_expired` is intentionally absent: a good-interval expiry
-        # already has direction set (→ `direction is not None`); a sub-5s expiry must hold.
-        if direction is not None or direction_teleport_rejected or _fallback_changed:
+        if direction is not None:
             ps.direction = direction
             ps.closing_speed_kmh = closing_speed_kmh
             ps.eta_minutes = eta_minutes
-        # Don't store zone radius as GPS accuracy — it bleeds into noise_budget_m
-        # on the first GPS tick after zone-fallback recovery and inflates the budget.
         ps.accuracy_a = None if zone_fallback_a else acc_a
         ps.accuracy_b = None if zone_fallback_b else acc_b
-        # Zone-center baseline is unusable for speed/direction on next GPS tick —
-        # null it so the first post-fallback tick doesn't compare GPS against zone centroid.
-        # Also null after a direction teleport rejection so the next tick starts fresh
-        # rather than comparing against the post-teleport position. last_fix_* is the
-        # direction/speed baseline so it must be nulled on the same conditions as
-        # prev_distance_m (keeps the hysteresis reset points in sync).
-        if zone_fallback_a or zone_fallback_b or direction_teleport_rejected:
+        if zone_fallback_a or zone_fallback_b:
             ps.prev_distance_m = None
-        # Both sides zone-centre: nothing to measure. With exactly one scanner side the
-        # baseline is kept (fixed point; flag changes are handled up front).
-        if (zone_fallback_a and zone_fallback_b) or direction_teleport_rejected:
-            ps.last_fix_distance_m = None
-            ps.last_fix_time = None
-            ps.direction_candidate = None
-            ps.direction_candidate_count = 0
         ps.data_valid = True
         ps.last_error = None
         ps.stale_since = None  # valid tick — exit any display grace window
@@ -1308,6 +1060,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # Exception: a scanner zone-fallback side paired with a GPS side is a fixed point, so
         # its keepalives say nothing about the pair and must not mask the GPS side's silence
         # (else a dead phone leaves the last direction/ETA frozen for hours).
+        all_trackable_stale = False
         if self._resync_silence_s > 0:
             _fixed_a = zone_fallback_a and not (zone_fallback_b or _is_zone(state_b))
             _fixed_b = zone_fallback_b and not (zone_fallback_a or _is_zone(state_a))
@@ -1354,33 +1107,21 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 # binary_sensor.in_proximity does not flicker during GPS silence.
                 # Credit today_proximity_seconds and today_zone_seconds for this
                 # tick so hold windows don't create gaps in daily time totals.
-                # Advance prev_distance_m/prev_calc_time to current values so the
-                # expiry tick can compute direction (delta_m=0 if stationary, or
-                # actual movement delta if pair moved during silence).
-                # Speed filter: default MAX_SPEED_KMH=1000 makes false rejections
-                # physically impossible. Users with very low max_speed_kmh and pairs
-                # that genuinely move during GPS silence may see a one-tick invalidation.
-                if ps.proximity and prev_calc_time_snapshot is not None:
+                # Zone-bucket time runs regardless of proximity (as on a normal tick). Not
+                # after midnight: the dict is still yesterday's; the first tick after the hold
+                # resets it and credits midnight -> now.
+                if prev_calc_time_snapshot is not None and ps.today_reset_date == now.date():
                     _hold_elapsed_s = max(0.0, (now - prev_calc_time_snapshot).total_seconds())
-                    if _hold_elapsed_s > 0:
+                    if ps.proximity:
                         ps.today_proximity_seconds += _hold_elapsed_s
-                        # ponytail: distance_m always set at line 638 before this block
-                        _hold_bucket = calc_bucket(ps.distance_m, self._bucket_thresholds)
-                        ps.today_zone_seconds[_hold_bucket] = (
-                            ps.today_zone_seconds.get(_hold_bucket, 0.0) + _hold_elapsed_s
-                        )
+                    # ponytail: distance_m always set before this block
+                    _hold_bucket = calc_bucket(ps.distance_m, self._bucket_thresholds)
+                    ps.today_zone_seconds[_hold_bucket] = (
+                        ps.today_zone_seconds.get(_hold_bucket, 0.0) + _hold_elapsed_s
+                    )
                 ps.prev_calc_time = now
-                # K15: not when the distance is a zone-centroid value (zone fallback) or a
-                # rejected teleport — the null-out above must survive the hold. With one scanner
-                # side the pre-hold last_fix_* baseline is kept as is (flags checked up front).
-                if not (zone_fallback_a or zone_fallback_b or direction_teleport_rejected):
+                if not (zone_fallback_a or zone_fallback_b):
                     ps.prev_distance_m = dist_m
-                    # F1: advance the direction baseline during hold too, so the expiry tick
-                    # (hold_just_expired) can compute a delta (0 if stationary, or the real
-                    # move during silence) instead of skipping direction for want of a
-                    # baseline. Mirrors the prev_* advance above.
-                    ps.last_fix_distance_m = dist_m
-                    ps.last_fix_time = now
                 return ps
             # Hold expired — credit elapsed proximity time if session still open,
             # then advance proximity_since to now (fresh session start post-hold).
@@ -1426,6 +1167,11 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 prev_calc_time_snapshot = None
             self._resync_holding[k] = False
             self._resync_hold_until[k] = None
+            # Still no update from any tracked device: nothing is known to move.
+            if all_trackable_stale:
+                ps.direction = DIRECTION_STATIONARY
+                ps.closing_speed_kmh = 0.0
+                ps.eta_minutes = None
             # Re-arm the staleness clocks (hidden resync_ref_*, NOT last_update_*, which
             # must keep showing the real last arrival) only for non-zone sides so the hold
             # doesn't re-arm immediately.
@@ -1745,10 +1491,8 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     ps.distance_m = float(stored_distance)
                     ps.last_bucket = blob.get("last_bucket")
                     ps.direction = blob.get("direction")
-                    csk = blob.get("closing_speed_kmh")
-                    ps.closing_speed_kmh = float(csk) if csk is not None else None
-                    eta = blob.get("eta_minutes")
-                    ps.eta_minutes = float(eta) if eta is not None else None
+                    # Approach Speed and ETA are not restored: a pre-restart value is not
+                    # live motion. They stay unknown until a rate exists again.
                     ps.last_proximity = bool(blob.get("last_proximity", False))
                     # Grace counts from when the values were last valid, so repeated
                     # restarts cannot keep re-extending the display of one old value.

@@ -433,6 +433,9 @@ class TestIsReliable:
         )
 
         coordinator = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+        coordinator._fixes = {}
+        coordinator._rejected = set()
+        coordinator._resumed = set()
         coordinator._min_updates_reliable = min_updates
         coordinator._updates_window_s = 600.0
         return coordinator
@@ -567,6 +570,9 @@ def _make_calc_pair_coordinator(
         entities = ["person.alice", "person.bob"]
 
     coordinator = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+    coordinator._fixes = {}
+    coordinator._rejected = set()
+    coordinator._resumed = set()
     coordinator._entities = entities
     coordinator._entry_threshold_m = entry_threshold_m
     coordinator._exit_threshold_m = exit_threshold_m
@@ -692,47 +698,6 @@ class TestCalcPairResyncHold:
         # expiry tick sees delta_m=0 → stationary instead of direction=unknown
         assert result.prev_calc_time == now
         assert result.prev_distance_m == 5000.0
-
-    def test_direction_not_unknown_on_hold_expiry_tick(self):
-        """End-to-end: in-hold tick sets baseline → expiry tick produces stationary, not unknown."""
-        from custom_components.entity_distance.models import pair_key
-        from tests.conftest import make_state
-
-        coordinator = _make_calc_pair_coordinator(resync_silence_s=0.0, resync_hold_s=60.0)
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-        now = datetime.now().astimezone()
-
-        state_a = make_state("person.alice", 51.5, -0.1)
-        state_b = make_state("person.bob", 51.6, -0.2)
-        coordinator.hass.states.get.side_effect = lambda eid: (
-            state_a if eid == "person.alice" else state_b
-        )
-
-        # Tick 1 — hold active, sets prev_distance_m/prev_calc_time
-        coordinator._resync_holding[k] = True
-        hold_until = now + timedelta(seconds=30)
-        coordinator._resync_hold_until[k] = hold_until
-        with patch(
-            "custom_components.entity_distance.coordinator.ha_distance",
-            return_value=5000.0,
-        ):
-            coordinator._calc_pair(ps, "person.alice", "person.bob", now, set())
-        assert coordinator._resync_holding[k] is True  # still in hold
-
-        # Tick 2 — hold expired, pair at same distance
-        expiry_now = now + timedelta(seconds=61)
-        coordinator._resync_hold_until[k] = now  # mark as expired
-        with patch(
-            "custom_components.entity_distance.coordinator.ha_distance",
-            return_value=5000.0,
-        ):
-            result = coordinator._calc_pair(ps, "person.alice", "person.bob", expiry_now, set())
-
-        assert coordinator._resync_holding[k] is False
-        # direction must not be unknown — stationary since delta_m = 0
-        assert result.direction is not None
-        assert result.direction == "stationary"
 
     def test_data_valid_after_hold_expires(self):
         from custom_components.entity_distance.models import pair_key
@@ -878,36 +843,7 @@ class TestCalcPairMidnightReset:
 
 
 class TestCalcPairTimingEdges:
-    """Cover sub-5s speed filter skip and zero-delta closing-speed skip."""
-
-    def test_speed_filter_skipped_when_delta_under_5s(self):
-        # delta_s < 5.0 → speed filter must not run, pair stays valid even
-        # with a wild prev_distance jump.
-        from custom_components.entity_distance.models import pair_key
-        from tests.conftest import make_state
-
-        coordinator = _make_calc_pair_coordinator(max_speed_kmh=100.0)
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-
-        now = datetime.now().astimezone()
-        ps.speed_base_distance_m = 0.0
-        ps.speed_base_time = now - timedelta(seconds=2)  # < 5s window
-        ps.prev_distance_m = 0.0
-        ps.prev_calc_time = now - timedelta(seconds=2)
-
-        state_a = make_state("person.alice", 51.5, -0.1)
-        state_b = make_state("person.bob", 51.6, -0.2)
-        coordinator.hass.states.get.side_effect = lambda eid: (
-            state_a if eid == "person.alice" else state_b
-        )
-
-        with patch(
-            "custom_components.entity_distance.coordinator.ha_distance",
-            return_value=10_000.0,
-        ):
-            result = coordinator._calc_pair(ps, "person.alice", "person.bob", now, set())
-        assert result.data_valid is True
+    """Timing edges: zero-interval tick, proximity entry/exit, post-hold bucket."""
 
     def test_closing_speed_skipped_when_delta_zero(self):
         # delta_s == 0 → closing-speed branch must be skipped (no DIV/0),
@@ -1069,7 +1005,6 @@ class TestStateChangedUpdateWindowTracking:
             "person.bob": [pair_key("person.alice", "person.bob")],
         }
         coordinator._pending_updates = set()
-        coordinator._pending_fixes = set()
         coordinator.hass.async_create_task = MagicMock()
 
         k = pair_key("person.alice", "person.bob")
@@ -1091,7 +1026,6 @@ class TestStateChangedUpdateWindowTracking:
             "person.bob": [pair_key("person.alice", "person.bob")],
         }
         coordinator._pending_updates = set()
-        coordinator._pending_fixes = set()
         coordinator.hass.async_create_task = MagicMock()
 
         k = pair_key("person.alice", "person.bob")
@@ -1116,7 +1050,6 @@ class TestStateChangedUpdateWindowTracking:
             "person.bob": [pair_key("person.alice", "person.bob")],
         }
         coordinator._pending_updates = set()
-        coordinator._pending_fixes = set()
         coordinator.hass.async_create_task = MagicMock()
 
         k = pair_key("person.alice", "person.bob")
@@ -1145,7 +1078,6 @@ class TestStateChangedUpdateWindowTracking:
             "person.bob": [pair_key("person.alice", "person.bob")],
         }
         coordinator._pending_updates = set()
-        coordinator._pending_fixes = set()
         coordinator.hass.async_create_task = MagicMock()
 
         k = pair_key("person.alice", "person.bob")
@@ -1178,7 +1110,6 @@ class TestStateChangedUpdateWindowTracking:
             "person.bob": [pair_key("person.alice", "person.bob")],
         }
         coordinator._pending_updates = set()
-        coordinator._pending_fixes = set()
         coordinator.hass.async_create_task = MagicMock()
 
         k = pair_key("person.alice", "person.bob")
@@ -1303,6 +1234,9 @@ class TestCoordinatorProperties:
         )
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+        coord._fixes = {}
+        coord._rejected = set()
+        coord._resumed = set()
         coord._entities = ["person.alice", "person.bob"]
         coord._bucket_thresholds = {
             BUCKET_VERY_NEAR: DEFAULT_ZONE_VERY_NEAR_M,
@@ -1368,7 +1302,7 @@ class TestCoordinatorProperties:
         assert "resync_hold_s" in snap
         assert "altitude_aligned_threshold_m" in snap
         assert "max_vertical_accuracy_m" in snap
-        assert snap["stationary_threshold_factor"] == 0.15
+        assert snap["stationary_threshold_factor"] == 2.0
         assert snap["stationary_threshold_min_m"] == 15.0
         assert len(snap) == 19  # update this if fields are intentionally added/removed
 
@@ -1833,7 +1767,6 @@ class TestCoordinatorLifecycle:
         coord._debouncer = MagicMock()
         coord._debouncer.async_call = MagicMock(return_value=None)
         coord._pending_updates = set()
-        coord._pending_fixes = set()
         coord.hass.async_create_task = MagicMock()
 
         event = MagicMock()
@@ -1853,7 +1786,6 @@ class TestCoordinatorLifecycle:
         coord._debouncer = MagicMock()
         coord._debouncer.async_call = MagicMock(return_value=None)
         coord._pending_updates = set()
-        coord._pending_fixes = set()
         coord.hass.async_create_task = MagicMock()
 
         event = MagicMock()
@@ -1877,7 +1809,6 @@ class TestCoordinatorLifecycle:
         coord._debouncer = MagicMock()
         coord._debouncer.async_call = MagicMock(return_value=None)
         coord._pending_updates = set()
-        coord._pending_fixes = set()
         coord.hass.async_create_task = MagicMock()
 
         # Snapshot counts before
@@ -1919,13 +1850,15 @@ class TestCoordinatorAsyncRecalculate:
         )
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+        coord._fixes = {}
+        coord._rejected = set()
+        coord._resumed = set()
         k = pair_key("person.alice", "person.bob")
         ps = PairState(entity_a_id=k[0], entity_b_id=k[1])
         ps.data_valid = True
         ps.distance_m = 500.0
         coord._pair_states = {k: ps}
         coord._pending_updates = {"person.alice"}
-        coord._pending_fixes = {"person.alice"}
         coord._unloaded = False
         coord.hass = MagicMock()
         coord.hass.is_stopping = False
@@ -1956,13 +1889,15 @@ class TestCoordinatorAsyncRecalculate:
         from custom_components.entity_distance.models import PairState, pair_key
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+        coord._fixes = {}
+        coord._rejected = set()
+        coord._resumed = set()
         k = pair_key("person.alice", "person.bob")
         ps = PairState(entity_a_id=k[0], entity_b_id=k[1])
         ps.data_valid = False
         ps.distance_m = None
         coord._pair_states = {k: ps}
         coord._pending_updates = set()
-        coord._pending_fixes = set()
         coord._unloaded = False
         coord.hass = MagicMock()
         coord.hass.is_stopping = False
@@ -2001,12 +1936,14 @@ class TestCoordinatorAsyncUpdateData:
         )
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+        coord._fixes = {}
+        coord._rejected = set()
+        coord._resumed = set()
         k = pair_key("person.alice", "person.bob")
         ps = PairState(entity_a_id=k[0], entity_b_id=k[1])
         ps.data_valid = False
         coord._pair_states = {k: ps}
         coord._pending_updates = set()
-        coord._pending_fixes = set()
         coord._bucket_thresholds = {}
         coord._resync_holding = {}
         coord._resync_hold_until = {}
@@ -2044,6 +1981,9 @@ class TestCoordinatorLoadState:
         from custom_components.entity_distance.models import PairState, pair_key
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+        coord._fixes = {}
+        coord._rejected = set()
+        coord._resumed = set()
         k = pair_key("person.alice", "person.bob")
         coord._pair_states = {k: PairState(entity_a_id=k[0], entity_b_id=k[1])}
         store = MagicMock()
@@ -2143,8 +2083,9 @@ class TestCoordinatorLoadState:
         ps = coord._pair_states[k]
         assert ps.distance_m == 42.5
         assert ps.direction == "approaching"
-        assert ps.closing_speed_kmh == 5.0
-        assert ps.eta_minutes == 8.0
+        # Approach Speed / ETA are not live after a restart: unknown until a rate exists.
+        assert ps.closing_speed_kmh is None
+        assert ps.eta_minutes is None
         assert ps.last_proximity is True
         # Restored into grace: shown but not marked valid, so a still-offline source
         # goes honestly unknown after GRACE_WINDOW_S instead of lingering forever.
@@ -2331,6 +2272,9 @@ class TestIsWithinGrace:
         from custom_components.entity_distance.coordinator import EntityDistanceCoordinator
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+        coord._fixes = {}
+        coord._rejected = set()
+        coord._resumed = set()
         coord._grace_window_s = 900.0
         return coord
 
@@ -2487,121 +2431,6 @@ class TestStrictExitThreshold:
         assert ps.proximity is False, "501m > 500m exit → should be OFF"
 
 
-class TestStationaryThresholdPerTick:
-    """Stationary threshold is computed per-tick from the noise budget of each fix pair.
-
-    Formula: threshold = max(STATIONARY_THRESHOLD_MIN_M,
-                             (ps.accuracy_a + ps.accuracy_b + acc_a + acc_b) * STATIONARY_THRESHOLD_FACTOR)
-    """
-
-    def _run_tick(self, prev_dist, curr_dist, prev_acc_a, prev_acc_b, curr_acc):
-        """Run one direction tick and return the resulting PairState."""
-        from unittest.mock import patch
-
-        from custom_components.entity_distance.models import pair_key
-        from tests.conftest import make_state
-
-        coordinator = _make_calc_pair_coordinator(max_speed_kmh=0.0)
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-
-        now = datetime.now().astimezone()
-        ps.prev_distance_m = prev_dist
-        ps.prev_calc_time = now - timedelta(seconds=10)
-        ps.last_fix_distance_m = prev_dist  # F1: direction baseline is last_fix_*
-        ps.last_fix_time = now - timedelta(seconds=10)
-        ps.accuracy_a = prev_acc_a
-        ps.accuracy_b = prev_acc_b
-
-        state_a = make_state("person.alice", 51.5, -0.1, accuracy=curr_acc)
-        state_b = make_state("person.bob", 51.6, -0.2, accuracy=curr_acc)
-        coordinator.hass.states.get.side_effect = lambda eid: (
-            state_a if eid == "person.alice" else state_b
-        )
-
-        with patch(
-            "custom_components.entity_distance.coordinator.ha_distance",
-            return_value=curr_dist,
-        ):
-            return coordinator._calc_pair(
-                ps, "person.alice", "person.bob", now, {"person.alice", "person.bob"}
-            )
-
-    def test_stationary_with_high_accuracy_noise(self):
-        """Two devices each acc=100m → noise_budget=400m → threshold=60m; delta=50m → STATIONARY."""
-        # prev_acc_a=100, prev_acc_b=100, curr_acc_a=100, curr_acc_b=100
-        # budget = 400, threshold = max(15, 400*0.15) = 60m
-        # delta = 500 - 550 = -50m → abs=50 < 60 → stationary
-        result = self._run_tick(
-            prev_dist=500.0,
-            curr_dist=550.0,
-            prev_acc_a=100.0,
-            prev_acc_b=100.0,
-            curr_acc=100.0,
-        )
-        assert result.direction == "stationary"
-
-    def test_approaching_with_low_accuracy_noise(self):
-        """Two devices each acc=10m → noise_budget=40m → threshold=15m; delta=40m → APPROACHING after 2 confirming fixes."""
-        from unittest.mock import patch
-
-        from custom_components.entity_distance.models import pair_key
-        from tests.conftest import make_state
-
-        # budget = 40, threshold = max(15, 40*0.15) = max(15, 6) = 15m
-        # delta = -40m → abs=40 > 15 → approaching candidate on first tick
-        # N=2 hysteresis: need second confirming tick to commit
-        coordinator = _make_calc_pair_coordinator(max_speed_kmh=0.0)
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-
-        now = datetime.now().astimezone()
-        ps.prev_distance_m = 500.0
-        ps.prev_calc_time = now - timedelta(seconds=10)
-        ps.last_fix_distance_m = 500.0  # F1: direction baseline is last_fix_*
-        ps.last_fix_time = now - timedelta(seconds=10)
-        ps.accuracy_a = 10.0
-        ps.accuracy_b = 10.0
-
-        state_a = make_state("person.alice", 51.5, -0.1, accuracy=10.0)
-        state_b = make_state("person.bob", 51.6, -0.2, accuracy=10.0)
-        coordinator.hass.states.get.side_effect = lambda eid: (
-            state_a if eid == "person.alice" else state_b
-        )
-
-        with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=460.0):
-            result = coordinator._calc_pair(
-                ps, "person.alice", "person.bob", now, {"person.alice", "person.bob"}
-            )
-        assert result.direction == "stationary"  # first tick: candidate held
-        assert result.direction_candidate == "approaching"
-
-        # Second confirming tick on same coordinator (carries state). 10s interval is
-        # comfortably above the F5 DIRECTION_MIN_INTERVAL_S (5s) floor so the fix computes.
-        ps.prev_distance_m = 460.0
-        ps.prev_calc_time = now - timedelta(seconds=10)
-        ps.last_fix_distance_m = 460.0
-        ps.last_fix_time = now - timedelta(seconds=10)
-        with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=420.0):
-            result2 = coordinator._calc_pair(
-                ps, "person.alice", "person.bob", now, {"person.alice", "person.bob"}
-            )
-        assert result2.direction == "approaching"
-
-    def test_stationary_threshold_min_floor(self):
-        """Zone entities (acc=None→0) → noise_budget=0 → threshold=STATIONARY_THRESHOLD_MIN_M=15m; delta=5m → STATIONARY."""
-        # budget = 0, threshold = max(15, 0) = 15m
-        # delta = 5m < 15m → stationary
-        result = self._run_tick(
-            prev_dist=100.0,
-            curr_dist=105.0,
-            prev_acc_a=None,
-            prev_acc_b=None,
-            curr_acc=None,
-        )
-        assert result.direction == "stationary"
-
-
 class TestDirectionHeldOnTimerTick:
     """Timer ticks (empty pending) must not overwrite direction."""
 
@@ -2635,40 +2464,6 @@ class TestDirectionHeldOnTimerTick:
             result = coordinator._calc_pair(ps, "person.alice", "person.bob", now, set())
 
         assert result.direction == "approaching"  # must be held, not flipped to stationary
-
-    def test_teleport_on_timer_tick_clears_direction(self):
-        """Teleport rejection on a timer tick must still clear direction to None."""
-        from unittest.mock import patch
-
-        from custom_components.entity_distance.models import pair_key
-        from tests.conftest import make_state
-
-        coordinator = _make_calc_pair_coordinator(max_speed_kmh=0.0)
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-
-        now = datetime.now().astimezone()
-        ps.prev_distance_m = 500.0
-        ps.prev_calc_time = now - timedelta(seconds=60)
-        ps.last_fix_distance_m = 500.0  # F1: teleport measured against last_fix baseline
-        ps.last_fix_time = now - timedelta(seconds=60)
-        ps.direction = "approaching"  # must be cleared by teleport rejection
-
-        state_a = make_state("person.alice", 51.5, -0.1)
-        state_b = make_state("person.bob", 51.501, -0.1)
-        coordinator.hass.states.get.side_effect = lambda eid: (
-            state_a if eid == "person.alice" else state_b
-        )
-
-        # Timer tick with teleport: pending=set(), but 99km jump
-        with patch(
-            "custom_components.entity_distance.coordinator.ha_distance",
-            return_value=99_000.0,  # 99km in 60s = 5940 km/h > DEFAULT_MAX_SPEED_KMH
-        ):
-            result = coordinator._calc_pair(ps, "person.alice", "person.bob", now, set())
-
-        assert result.direction is None  # teleport rejection clears direction
-        assert result.prev_distance_m is None  # baseline also nulled
 
 
 class TestGraceWindowConfig:
@@ -2731,6 +2526,9 @@ class TestGraceWindowConfig:
         from custom_components.entity_distance.models import PairState
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+        coord._fixes = {}
+        coord._rejected = set()
+        coord._resumed = set()
         coord._grace_window_s = 60.0
         now = datetime.now(UTC)
         ps = PairState(entity_a_id="a", entity_b_id="b")
@@ -3611,6 +3409,9 @@ class TestResetProximityDuration:
         from custom_components.entity_distance.coordinator import EntityDistanceCoordinator
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+        coord._fixes = {}
+        coord._rejected = set()
+        coord._resumed = set()
         coord._pair_states = pair_states
         coord._store = MagicMock()
         coord._store.async_save = AsyncMock()
@@ -3671,160 +3472,8 @@ class TestResetProximityDuration:
         assert ps.proximity is False
 
 
-class TestDirectionHysteresis:
-    """N=2 direction hysteresis: approaching/diverging committed only on 2 consecutive GPS fixes."""
-
-    def _run_tick(self, ps, dist, pending=None):
-        """Run one tick, return updated PairState."""
-        from unittest.mock import patch
-
-        from tests.conftest import make_state
-
-        coordinator = _make_calc_pair_coordinator(max_speed_kmh=0.0)
-        coordinator._pair_states[pair_key("person.alice", "person.bob")] = ps
-
-        now = datetime.now().astimezone()
-        ps.prev_calc_time = now - timedelta(seconds=10)
-        # F1: direction/speed baseline is last_fix_* (not prev_*). Reset it to a 10s-old
-        # anchor each tick (mirrors the prev_calc_time gap) so every single-tick call
-        # has a positive inter-fix interval; the distance side (last_fix_distance_m) is
-        # seeded by the caller via _fresh_ps / between-tick assignments.
-        ps.last_fix_time = now - timedelta(seconds=10)
-
-        state_a = make_state("person.alice", 51.5, -0.1, accuracy=30.0)
-        state_b = make_state("person.bob", 51.501, -0.1, accuracy=30.0)
-        coordinator.hass.states.get.side_effect = lambda eid: (
-            state_a if eid == "person.alice" else state_b
-        )
-
-        if pending is None:
-            pending = {"person.alice"}
-
-        with patch(
-            "custom_components.entity_distance.coordinator.ha_distance",
-            return_value=dist,
-        ):
-            return coordinator._calc_pair(ps, "person.alice", "person.bob", now, pending)
-
-    def _fresh_ps(self, prev_dist=500.0, prev_acc=30.0):
-        from custom_components.entity_distance.models import PairState, pair_key
-
-        k = pair_key("person.alice", "person.bob")
-        ps = PairState(entity_a_id=k[0], entity_b_id=k[1])
-        ps.prev_distance_m = prev_dist
-        ps.last_fix_distance_m = prev_dist
-        ps.accuracy_a = prev_acc
-        ps.accuracy_b = prev_acc
-        return ps
-
-    def test_single_approaching_tick_suppressed_to_stationary(self):
-        """Single approaching GPS fix → held as stationary (candidate_count=1 < 2)."""
-        ps = self._fresh_ps(prev_dist=500.0)
-        # delta = 500 - 460 = -40m → would be approaching but N=2 blocks it
-        result = self._run_tick(ps, dist=460.0)
-        assert result.direction == "stationary"
-        assert result.direction_candidate == "approaching"
-        assert result.direction_candidate_count == 1
-
-    def test_two_consecutive_approaching_ticks_committed(self):
-        """Two consecutive approaching fixes → committed as approaching on second fix."""
-        ps = self._fresh_ps(prev_dist=500.0)
-        # First tick: approaching but suppressed
-        self._run_tick(ps, dist=460.0)
-        assert ps.direction == "stationary"
-        assert ps.direction_candidate_count == 1
-
-        # Second tick: same direction → count=2 → commits approaching
-        ps.prev_distance_m = 460.0
-        ps.last_fix_distance_m = 460.0
-        result = self._run_tick(ps, dist=420.0)
-        assert result.direction == "approaching"
-        assert result.direction_candidate_count == 2
-
-    def test_oscillating_approaching_diverging_suppressed(self):
-        """Approaching then diverging → candidate resets → never commits either direction."""
-        ps = self._fresh_ps(prev_dist=500.0)
-        # First tick: approaching
-        self._run_tick(ps, dist=460.0)
-        assert ps.direction_candidate == "approaching"
-        assert ps.direction_candidate_count == 1
-
-        # Second tick: diverging (distance grows) → candidate resets, stays stationary
-        ps.prev_distance_m = 460.0
-        ps.last_fix_distance_m = 460.0
-        result = self._run_tick(ps, dist=500.0)
-        assert result.direction == "stationary"
-        assert result.direction_candidate == "diverging"
-        assert result.direction_candidate_count == 1
-
-    def test_hold_just_expired_commits_immediately(self):
-        """hold_just_expired tick bypasses hysteresis → approaching committed on first fix."""
-        from unittest.mock import patch
-
-        from custom_components.entity_distance.models import pair_key
-        from tests.conftest import make_state
-
-        coordinator = _make_calc_pair_coordinator(max_speed_kmh=0.0)
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-
-        now = datetime.now().astimezone()
-        ps.prev_distance_m = 500.0
-        ps.last_fix_distance_m = 500.0
-        ps.accuracy_a = 30.0
-        ps.accuracy_b = 30.0
-        ps.prev_calc_time = now - timedelta(seconds=10)
-        ps.last_fix_time = now - timedelta(seconds=10)
-        # Set hold_until in the past so hold_just_expired triggers
-        coordinator._resync_holding[k] = True
-        coordinator._resync_hold_until[k] = now - timedelta(seconds=1)
-
-        state_a = make_state("person.alice", 51.5, -0.1, accuracy=30.0)
-        state_b = make_state("person.bob", 51.501, -0.1, accuracy=30.0)
-        coordinator.hass.states.get.side_effect = lambda eid: (
-            state_a if eid == "person.alice" else state_b
-        )
-
-        with patch(
-            "custom_components.entity_distance.coordinator.ha_distance",
-            return_value=460.0,
-        ):
-            result = coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
-
-        # hold_just_expired → hysteresis bypassed → approaching committed immediately
-        assert result.direction == "approaching"
-        assert result.direction_candidate is None
-        assert result.direction_candidate_count == 0
-
-    def test_invalidate_resets_candidate(self):
-        """_invalidate() (entity unavailable) resets direction_candidate to None/0."""
-        from custom_components.entity_distance.models import pair_key
-
-        coordinator = _make_calc_pair_coordinator(max_speed_kmh=0.0)
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-
-        now = datetime.now().astimezone()
-        ps.prev_distance_m = 500.0
-        ps.prev_calc_time = now - timedelta(seconds=10)
-        ps.direction_candidate = "approaching"
-        ps.direction_candidate_count = 1
-
-        # Trigger _invalidate() by returning unavailable state for alice
-        from homeassistant.const import STATE_UNAVAILABLE
-        from homeassistant.core import State
-
-        state_a = State("person.alice", STATE_UNAVAILABLE)
-        state_b = State("person.bob", "not_home")
-        coordinator.hass.states.get.side_effect = lambda eid: (
-            state_a if eid == "person.alice" else state_b
-        )
-
-        result = coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
-
-        assert result.direction_candidate is None
-        assert result.direction_candidate_count == 0
-        assert result.data_valid is False
+class TestInvalidateClearsExpiredHold:
+    """_invalidate drops a resync hold that has already run out."""
 
     def test_invalidate_clears_expired_resync_hold(self):
         """_invalidate clears _resync_holding when hold has already expired (L653-654)."""
@@ -3850,140 +3499,18 @@ class TestDirectionHysteresis:
 
         coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
 
-        # Expired hold must be cleared so recovery tick doesn't bypass N=2 hysteresis.
         assert coordinator._resync_holding[k] is False
         assert coordinator._resync_hold_until[k] is None
 
-    def test_teleport_rejection_resets_candidate(self):
-        """Teleport rejection nulls prev_distance_m AND resets direction candidate."""
-        from unittest.mock import patch
 
-        from custom_components.entity_distance.models import pair_key
-        from tests.conftest import make_state
-
-        coordinator = _make_calc_pair_coordinator(max_speed_kmh=250.0)
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-
-        now = datetime.now().astimezone()
-        ps.speed_base_distance_m = 100.0
-        ps.speed_base_time = now - timedelta(seconds=10)
-        ps.prev_distance_m = 100.0
-        ps.accuracy_a = 30.0
-        ps.accuracy_b = 30.0
-        ps.prev_calc_time = now - timedelta(seconds=10)
-        ps.direction_candidate = "approaching"
-        ps.direction_candidate_count = 1
-
-        state_a = make_state("person.alice", 51.5, -0.1, accuracy=30.0)
-        state_b = make_state("person.bob", 51.501, -0.1, accuracy=30.0)
-        coordinator.hass.states.get.side_effect = lambda eid: (
-            state_a if eid == "person.alice" else state_b
-        )
-
-        # 900km/h — exceeds max_speed_kmh=250 → teleport rejection
-        with patch(
-            "custom_components.entity_distance.coordinator.ha_distance",
-            return_value=2_500_000.0,
-        ):
-            result = coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
-
-        assert result.prev_distance_m is None  # baseline nulled
-        assert result.direction_candidate is None
-        assert result.direction_candidate_count == 0
-
-
-class TestDirectionFixBaselineAndConfidentMove:
-    """F1 (last_fix_* baseline) + F2 (confident-move hysteresis bypass) + F3 (blip preserves streak)."""
+class TestInvalidateAndEntryTick:
+    """Invalid ticks keep shown values and roll Today counters; entry-tick time accounting."""
 
     def _coord(self, max_speed_kmh=0.0):
         return _make_calc_pair_coordinator(max_speed_kmh=max_speed_kmh)
 
-    def _states(self, coordinator, acc=20.0):
-        from tests.conftest import make_state
-
-        state_a = make_state("person.alice", 51.5, -0.1, accuracy=acc)
-        state_b = make_state("person.bob", 51.6, -0.2, accuracy=acc)
-        coordinator.hass.states.get.side_effect = lambda eid: (
-            state_a if eid == "person.alice" else state_b
-        )
-
-    def _tick(self, coordinator, ps, dist, now, pending):
-        from unittest.mock import patch
-
-        with patch(
-            "custom_components.entity_distance.coordinator.ha_distance",
-            return_value=dist,
-        ):
-            return coordinator._calc_pair(ps, "person.alice", "person.bob", now, pending)
-
-    def test_confident_move_commits_on_first_fix(self):
-        """F2: a large unambiguous approach (|delta| >> confident cutoff) commits on fix #1."""
-        coordinator = self._coord()
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-        self._states(coordinator, acc=20.0)
-        now = datetime.now().astimezone()
-        ps.prev_distance_m = 1600.0
-        ps.last_fix_distance_m = 1600.0  # baseline distance at last real fix
-        ps.last_fix_time = now - timedelta(seconds=120)  # 2 min ago (sparse fix)
-        ps.prev_calc_time = now - timedelta(seconds=60)
-        # delta = 600 - 1600 = -1000m; threshold ≈ max(15, 80*0.15)=15 → cutoff 60m
-        # 1000 >> 60 → confident → approaching committed WITHOUT a second fix.
-        result = self._tick(coordinator, ps, dist=600.0, now=now, pending={"person.alice"})
-        assert result.direction == "approaching"
-        assert result.direction_candidate is None
-        assert result.direction_candidate_count == 0
-        # closing_speed over the real 120s fix interval, not a sub-second spike.
-        assert result.closing_speed_kmh is not None
-        assert result.closing_speed_kmh < 60.0  # 1000m/120s ≈ 30 km/h, sane
-
-    def test_marginal_move_still_needs_two_fixes(self):
-        """F2 regression guard: a marginal near-threshold move keeps the N=2 requirement."""
-        coordinator = self._coord()
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-        self._states(coordinator, acc=20.0)
-        now = datetime.now().astimezone()
-        ps.prev_distance_m = 500.0
-        ps.last_fix_distance_m = 500.0
-        ps.last_fix_time = now - timedelta(seconds=30)
-        ps.prev_calc_time = now - timedelta(seconds=30)
-        # threshold ≈ 15m, cutoff 60m. delta = -40m → just over threshold, under cutoff
-        # → NOT confident → first fix suppressed to stationary (candidate only).
-        result = self._tick(coordinator, ps, dist=460.0, now=now, pending={"person.alice"})
-        assert result.direction == "stationary"
-        assert result.direction_candidate == "approaching"
-        assert result.direction_candidate_count == 1
-
-    def test_direction_holds_across_timer_tick(self):
-        """F1: a fix-less timer tick does NOT overwrite a committed direction or advance last_fix_*."""
-        coordinator = self._coord()
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-        self._states(coordinator, acc=20.0)
-        now = datetime.now().astimezone()
-        ps.prev_distance_m = 1600.0
-        ps.last_fix_distance_m = 1600.0
-        ps.last_fix_time = now - timedelta(seconds=120)
-        ps.prev_calc_time = now - timedelta(seconds=60)
-        # Real fix: confident approach → committed.
-        r1 = self._tick(coordinator, ps, dist=600.0, now=now, pending={"person.alice"})
-        assert r1.direction == "approaching"
-        fix_dist_after = ps.last_fix_distance_m
-        fix_time_after = ps.last_fix_time
-        assert fix_dist_after == 600.0  # advanced on the real fix
-
-        # Timer tick (empty pending), same GPS distance: direction must HOLD, and the
-        # last_fix_* baseline must NOT advance (no new fix drove this tick).
-        later = now + timedelta(seconds=60)
-        r2 = self._tick(coordinator, ps, dist=600.0, now=later, pending=set())
-        assert r2.direction == "approaching"  # held, not reset to stationary
-        assert ps.last_fix_distance_m == fix_dist_after  # not advanced on timer tick
-        assert ps.last_fix_time == fix_time_after
-
-    def test_blip_inside_grace_preserves_direction_streak(self):
-        """F3: a 1-tick invalidation while displayable preserves candidate + last_fix baseline."""
+    def test_blip_inside_grace_keeps_direction_and_fixes(self):
+        """A 1-tick invalidation keeps the shown direction and the device's fix list."""
         from homeassistant.const import STATE_UNAVAILABLE
         from homeassistant.core import State
 
@@ -3991,17 +3518,15 @@ class TestDirectionFixBaselineAndConfidentMove:
         k = pair_key("person.alice", "person.bob")
         ps = coordinator._pair_states[k]
         now = datetime.now().astimezone()
-        # Mid-approach state with a live streak and a fix baseline + prior valid distance.
         ps.distance_m = 460.0
         ps.prev_distance_m = 460.0
         ps.prev_calc_time = now - timedelta(seconds=10)
-        ps.last_fix_distance_m = 460.0
-        ps.last_fix_time = now - timedelta(seconds=10)
-        ps.direction_candidate = "approaching"
-        ps.direction_candidate_count = 1
+        ps.direction = "approaching"
+        ps.closing_speed_kmh = 30.0
+        fixes = [(now - timedelta(seconds=10), 51.5, -0.1, 20.0)]
+        coordinator._fixes["person.alice"] = list(fixes)
 
-        # Alice blips unavailable for one tick → _invalidate, but distance_m is present
-        # (inside display grace) so the streak/baseline must survive.
+        # Alice blips unavailable for one tick → _invalidate.
         state_a = State("person.alice", STATE_UNAVAILABLE)
         state_b = State("person.bob", "not_home")
         coordinator.hass.states.get.side_effect = lambda eid: (
@@ -4010,67 +3535,9 @@ class TestDirectionFixBaselineAndConfidentMove:
         result = coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
 
         assert result.data_valid is False
-        assert result.direction_candidate == "approaching"  # preserved
-        assert result.direction_candidate_count == 1
-        assert result.last_fix_distance_m == 460.0  # baseline preserved across the blip
-
-    def test_cold_invalidate_resets_streak(self):
-        """F3 boundary: with no prior displayable data, _invalidate still clears the streak."""
-        from homeassistant.const import STATE_UNAVAILABLE
-        from homeassistant.core import State
-
-        coordinator = self._coord()
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-        now = datetime.now().astimezone()
-        ps.distance_m = None  # never had valid data
-        ps.direction_candidate = "approaching"
-        ps.direction_candidate_count = 1
-        ps.last_fix_distance_m = 500.0
-        ps.last_fix_time = now - timedelta(seconds=10)
-
-        state_a = State("person.alice", STATE_UNAVAILABLE)
-        state_b = State("person.bob", "not_home")
-        coordinator.hass.states.get.side_effect = lambda eid: (
-            state_a if eid == "person.alice" else state_b
-        )
-        result = coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
-
-        assert result.direction_candidate is None
-        assert result.direction_candidate_count == 0
-        assert result.last_fix_distance_m is None
-        assert result.last_fix_time is None
-
-    def test_invalidate_after_grace_expired_resets_baseline(self):
-        """K13: once the display grace window has expired, _invalidate drops the direction
-        baseline + streak (distance_m is kept for display) so the first fix after a long
-        outage is not measured against a baseline hours old."""
-        from homeassistant.const import STATE_UNAVAILABLE
-        from homeassistant.core import State
-
-        coordinator = self._coord()
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-        now = datetime.now().astimezone()
-        ps.distance_m = 460.0
-        ps.last_fix_distance_m = 460.0
-        ps.last_fix_time = now - timedelta(hours=3)
-        ps.direction_candidate = "approaching"
-        ps.direction_candidate_count = 1
-        ps.stale_since = now - timedelta(seconds=2 * coordinator._grace_window_s)
-
-        state_a = State("person.alice", STATE_UNAVAILABLE)
-        state_b = State("person.bob", "not_home")
-        coordinator.hass.states.get.side_effect = lambda eid: (
-            state_a if eid == "person.alice" else state_b
-        )
-        result = coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
-
-        assert result.distance_m == 460.0  # still there for the (expired) display
-        assert result.direction_candidate is None
-        assert result.direction_candidate_count == 0
-        assert result.last_fix_distance_m is None
-        assert result.last_fix_time is None
+        assert result.direction == "approaching"
+        assert result.closing_speed_kmh == 30.0
+        assert coordinator._fixes["person.alice"] == fixes
 
     def test_invalidate_rolls_today_counters_at_midnight(self):
         """ED-B4: a pair that is invalid (not in proximity) across midnight must not keep
@@ -4150,299 +3617,6 @@ class TestDirectionFixBaselineAndConfidentMove:
         result = self._entry_tick(was_close=True)
         assert result.today_proximity_seconds == 60.0
         assert result.today_zone_seconds == {"very_near": 60.0}
-
-    def test_zero_interval_fix_holds_direction(self):
-        """F5: a real-fix interval below DIRECTION_MIN_INTERVAL_S (here delta_s==0) computes
-        no direction/speed and HOLDS the last committed direction instead of nulling it —
-        a sub-interval GPS jump must not fabricate a value or wipe a valid one."""
-        coordinator = self._coord()
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-        self._states(coordinator, acc=20.0)
-        now = datetime.now().astimezone()
-        ps.prev_distance_m = 500.0
-        ps.prev_calc_time = now - timedelta(seconds=10)
-        ps.last_fix_distance_m = 500.0
-        ps.last_fix_time = now  # same instant → zero real-fix interval (< 5s floor)
-        ps.direction = "approaching"
-        ps.closing_speed_kmh = 42.0
-        result = self._tick(coordinator, ps, dist=100.0, now=now, pending={"person.alice"})
-        # Held, not nulled; the stale speed is likewise left untouched (no junk recompute).
-        assert result.direction == "approaching"
-        assert result.closing_speed_kmh == 42.0
-        # Baseline not advanced on the sub-interval tick → interval accumulates to next fix.
-        assert result.last_fix_distance_m == 500.0
-
-    def test_real_drive_sparse_fixes_with_timer_ticks(self):
-        """Regression for the reported drive bug: a sustained approach with sparse GPS
-        fixes (minutes apart) and interleaved fix-less 60s timer ticks must latch
-        `approaching` across the run and report plausible (noise-stripped) closing speed.
-
-        The pre-fix suite force-fed non-empty `pending` on every direction tick and never
-        interleaved an empty-pending timer tick between two sparse moving fixes — which is
-        why 747 tests stayed green while the real 12km→0 drive read stationary/611km/h."""
-        from unittest.mock import patch
-
-        coordinator = self._coord()  # max_speed_kmh=0 → DEFAULT cap 1000 for teleport
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-        self._states(coordinator, acc=25.0)  # realistic phone GPS accuracy
-
-        # Monotonic approach, ~2 min between real fixes (metres). Mirrors the CSV shape.
-        start = datetime.now().astimezone()
-        fixes = [12000.0, 10000.0, 8000.0, 5500.0, 3300.0, 2000.0, 1300.0, 600.0, 60.0]
-        t = start
-        # Seed the baseline with the first fix (no direction yet — needs a prior fix).
-        with patch(
-            "custom_components.entity_distance.coordinator.ha_distance", return_value=fixes[0]
-        ):
-            coordinator._calc_pair(ps, "person.alice", "person.bob", t, {"person.alice"})
-
-        approaching = 0
-        speeds: list[float] = []
-        etas: list[float] = []
-        for dist in fixes[1:]:
-            # Interleave a fix-less 60s timer tick (empty pending) BEFORE each real fix —
-            # the exact interaction the old suite never exercised. Must not clobber direction.
-            t = t + timedelta(seconds=60)
-            with patch(
-                "custom_components.entity_distance.coordinator.ha_distance",
-                return_value=dist + 5.0,  # same GPS position would be reported by a timer tick
-            ):
-                coordinator._calc_pair(ps, "person.alice", "person.bob", t, set())
-            # Real fix ~2 min after the previous real fix.
-            t = t + timedelta(seconds=60)
-            with patch(
-                "custom_components.entity_distance.coordinator.ha_distance",
-                return_value=dist,
-            ):
-                r = coordinator._calc_pair(ps, "person.alice", "person.bob", t, {"person.alice"})
-            if r.direction == "approaching":
-                approaching += 1
-                if r.closing_speed_kmh is not None:
-                    speeds.append(r.closing_speed_kmh)
-                if r.eta_minutes is not None:
-                    etas.append(r.eta_minutes)
-
-        # Latches approaching across the whole approach (pre-fix: ~4/13).
-        assert approaching >= len(fixes) - 2, (
-            f"only {approaching}/{len(fixes) - 1} fixes approaching"
-        )
-        # F4: closing speed is plausible — noise stripped, NOT clamped. Non-zero (would be
-        # 0 if F4 over-stripped) and under a car ceiling (pre-fix: 611 km/h).
-        assert speeds, "no closing speed samples on an approaching drive"
-        assert all(0.0 < v < 200.0 for v in speeds), f"implausible closing speeds: {speeds}"
-        # ETA inherits the corrected speed → finite for the sustained approach.
-        assert etas, "ETA never computed on a sustained approach"
-        assert all(0.0 < e <= 1440.0 for e in etas), f"implausible ETAs: {etas}"
-
-    def test_subsecond_rapid_fix_pair_no_speed_spike(self):
-        """F5 regression (history (3).csv, 09:01): two REAL fixes ~1.9s apart carrying a GPS
-        position jump must not fabricate an impossible closing speed. The short pair is
-        ignored (direction + speed held, baseline not advanced); the NEXT fix, spanning a
-        meaningful interval, produces a plausible speed from the ACCUMULATED delta.
-
-        Discriminators (vs a pre-F5 recompute on the bad pair):
-        - lead-in commits APPROACHING; the bad pair moves AWAY, so a recompute would flip
-          the label to diverging — holding preserves 'approaching'.
-        - the bad pair's closing_speed is asserted UNCHANGED (held), pinning that no spike
-          is written where it was produced.
-        - r2 is bounded two-sided to the accumulated-window speed, so a broken baseline
-          (advanced on the sub-5s pair) would fail (it would span only the short last leg).
-        """
-        coordinator = self._coord()  # max_speed_kmh=0 → DEFAULT cap 1000
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-        self._states(coordinator, acc=20.0)
-        t0 = datetime.now().astimezone()
-
-        # Clean baseline, then an APPROACHING lead-in (distance drops) over a good interval.
-        self._tick(coordinator, ps, dist=3500.0, now=t0, pending={"person.alice"})
-        self._tick(
-            coordinator, ps, dist=3100.0, now=t0 + timedelta(seconds=10), pending={"person.alice"}
-        )
-        assert ps.direction == "approaching"  # committed on the real interval (F2 confident)
-        speed_before = ps.closing_speed_kmh
-
-        # The bad pair: a second real fix only 1.9s later with a +337m GPS jump AWAY. A
-        # pre-F5 recompute would (a) flip direction to 'diverging' and (b) show ~639 km/h.
-        r = self._tick(
-            coordinator,
-            ps,
-            dist=3437.0,
-            now=t0 + timedelta(seconds=11, milliseconds=900),
-            pending={"person.alice"},
-        )
-        # F5: sub-5s interval ignored → direction + speed HELD, baseline frozen.
-        assert r.direction == "approaching", "sub-interval fix must hold, not flip to diverging"
-        assert r.closing_speed_kmh == speed_before, (
-            "held speed must not be overwritten by the spike"
-        )
-        assert ps.last_fix_distance_m == 3100.0, "baseline must not advance on a sub-5s pair"
-
-        # Next fix ~8s after the frozen baseline (≈19.9s total). Spans the ACCUMULATED window
-        # 3100→3500 (+400m over ~9.9s) → adjusted ≈ (400-80)/9.9*3.6 ≈ 116 km/h. A broken
-        # baseline (advanced to 3437 on the bad pair) would instead span 3437→3500 over ~8s
-        # → a different, smaller value — the two-sided bound rejects that.
-        r2 = self._tick(
-            coordinator,
-            ps,
-            dist=3500.0,
-            now=t0 + timedelta(seconds=19, milliseconds=900),
-            pending={"person.alice"},
-        )
-        assert r2.closing_speed_kmh is not None
-        assert 100.0 < r2.closing_speed_kmh < 200.0, (
-            f"speed must come from the accumulated 3100→3500 window, got {r2.closing_speed_kmh}"
-        )
-
-    def test_subsecond_pair_above_teleport_cap_holds_not_resets(self):
-        """F5 boundary: a sub-5s pair whose implied rate exceeds the teleport cap must be
-        IGNORED (direction held, baseline frozen), NOT treated as a teleport. F5 moved the
-        teleport check inside `if _fix_interval_ok`, so a <5s pair can never set
-        direction_teleport_rejected — pinning that it holds rather than nulling + re-baselining."""
-        coordinator = self._coord()  # max_speed_kmh=0 → DEFAULT cap 1000 km/h
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-        self._states(coordinator, acc=20.0)
-        t0 = datetime.now().astimezone()
-
-        # Commit a direction over a good interval.
-        self._tick(coordinator, ps, dist=3500.0, now=t0, pending={"person.alice"})
-        self._tick(
-            coordinator, ps, dist=3100.0, now=t0 + timedelta(seconds=10), pending={"person.alice"}
-        )
-        assert ps.direction == "approaching"
-
-        # Sub-5s pair with a jump implying >> 1000 km/h (6000 m over 2s ≈ 10800 km/h).
-        r = self._tick(
-            coordinator,
-            ps,
-            dist=9100.0,
-            now=t0 + timedelta(seconds=12),
-            pending={"person.alice"},
-        )
-        # Held, not teleport-reset: direction unchanged, baseline frozen at the lead-in fix.
-        assert r.direction == "approaching", (
-            "sub-5s over-cap pair must hold, not reset via teleport"
-        )
-        assert r.last_error != "speed_filter"
-        assert ps.last_fix_distance_m == 3100.0, (
-            "baseline must not advance on the sub-5s over-cap pair"
-        )
-
-    def test_restart_holds_restored_direction_until_first_real_interval(self):
-        """F5 interaction with restart: a restored direction (from storage) is HELD on the
-        first post-restart fix (last_fix_time is None → seeded, not computed), instead of
-        blanking to None. A later fix spanning a real interval then recomputes normally."""
-        coordinator = self._coord()
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-        self._states(coordinator, acc=20.0)
-        t0 = datetime.now().astimezone()
-
-        # Simulate post-restart state: direction restored, but last_fix_* never persisted.
-        ps.direction = "approaching"
-        ps.last_fix_distance_m = None
-        ps.last_fix_time = None
-
-        # First post-restart real fix: no baseline yet → seeds last_fix_*, holds direction.
-        r1 = self._tick(coordinator, ps, dist=3000.0, now=t0, pending={"person.alice"})
-        assert r1.direction == "approaching", (
-            "restored direction held on the first post-restart fix"
-        )
-        assert ps.last_fix_distance_m == 3000.0  # baseline seeded
-        assert ps.last_fix_time == t0
-
-        # Second fix over a real interval → recomputes from the seeded baseline.
-        r2 = self._tick(
-            coordinator, ps, dist=2600.0, now=t0 + timedelta(seconds=10), pending={"person.alice"}
-        )
-        assert r2.direction == "approaching"  # genuinely closing now
-        assert r2.closing_speed_kmh is not None and r2.closing_speed_kmh > 0
-
-    def test_zone_fallback_fix_clears_stale_gps_direction(self):
-        """Review-major regression: when one side arrives home via a presence scanner
-        (zone-fallback) while the other is still on GPS, a real fix on that tick must CLEAR a
-        previously-committed GPS direction/speed — not hold a frozen 'approaching/N km/h' for
-        the whole home dwell. (F5's write-gate must still fire on a zone-fallback real fix.)"""
-        from unittest.mock import patch
-
-        from tests.conftest import make_state
-
-        coordinator = self._coord()
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-        now = datetime.now().astimezone()
-
-        # Pre-committed GPS verdict from a prior moving tick.
-        ps.direction = "approaching"
-        ps.closing_speed_kmh = 33.0
-        ps.eta_minutes = 12.0
-        ps.last_fix_distance_m = 400.0
-        ps.last_fix_time = now - timedelta(seconds=30)
-        ps.prev_distance_m = 400.0
-        ps.prev_calc_time = now - timedelta(seconds=30)
-
-        # Alice now resolves via zone fallback (home, no GPS coords); Bob still GPS.
-        alice = make_state("person.alice", None, None)  # no coords → zone fallback path
-        alice.state = "home"
-        bob = make_state("person.bob", 51.6, -0.2, accuracy=20)
-        coordinator.hass.states.get.side_effect = lambda eid: (
-            alice if eid == "person.alice" else bob
-        )
-        # zone.home for the fallback lookup
-        home = make_state("zone.home", 51.5, -0.1, accuracy=50)
-        home.attributes = {**home.attributes, "radius": 100}
-        _orig = coordinator.hass.states.get.side_effect
-        coordinator.hass.states.get.side_effect = lambda eid: (
-            home if eid == "zone.home" else _orig(eid)
-        )
-
-        with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=60.0):
-            r = coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
-
-        # Stale GPS direction/speed must be cleared on the zone-fallback real fix.
-        assert r.direction is None, "stale GPS direction must not be held on a zone-fallback fix"
-        assert r.closing_speed_kmh is None
-        assert r.eta_minutes is None
-
-    def test_short_interval_hold_expiry_holds_direction(self):
-        """Review-major regression: a resync hold-expiry tick whose last real fix is <5s old
-        must HOLD the committed direction, not clobber it to None. (The write-gate must not
-        fire on a sub-5s hold-expiry.)"""
-        from unittest.mock import patch
-
-        from tests.conftest import make_state
-
-        coordinator = _make_calc_pair_coordinator(max_speed_kmh=0.0, resync_hold_s=60.0)
-        k = pair_key("person.alice", "person.bob")
-        ps = coordinator._pair_states[k]
-        now = datetime.now().astimezone()
-
-        ps.direction = "approaching"
-        ps.closing_speed_kmh = 33.0
-        ps.prev_distance_m = 460.0
-        ps.prev_calc_time = now - timedelta(seconds=1)
-        # Last real fix only ~1.5s ago (a fix landed late in the hold window).
-        ps.last_fix_distance_m = 460.0
-        ps.last_fix_time = now - timedelta(seconds=1, milliseconds=500)
-        ps.accuracy_a = 20.0
-        ps.accuracy_b = 20.0
-        # Hold just expired.
-        coordinator._resync_holding[k] = True
-        coordinator._resync_hold_until[k] = now - timedelta(seconds=1)
-
-        state_a = make_state("person.alice", 51.5, -0.1, accuracy=20)
-        state_b = make_state("person.bob", 51.501, -0.1, accuracy=20)
-        coordinator.hass.states.get.side_effect = lambda eid: (
-            state_a if eid == "person.alice" else state_b
-        )
-        with patch("custom_components.entity_distance.coordinator.ha_distance", return_value=455.0):
-            r = coordinator._calc_pair(ps, "person.alice", "person.bob", now, {"person.alice"})
-
-        # Sub-5s expiry → held, not nulled.
-        assert r.direction == "approaching", "sub-5s hold-expiry must hold the direction"
 
 
 class TestAltitudeSentinelIntegration:

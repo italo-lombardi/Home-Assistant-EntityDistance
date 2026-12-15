@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import State
+import pytest
 
 from custom_components.entity_distance.models import GroupData, PairState, pair_key
 
@@ -149,6 +150,9 @@ def _make_coordinator(
     from custom_components.entity_distance.coordinator import EntityDistanceCoordinator
 
     coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+    coord._fixes = {}
+    coord._rejected = set()
+    coord._resumed = set()
     coord.hass = MagicMock()
     coord._entry = MagicMock()
     coord._entities = ["person.alice", "person.bob"]
@@ -320,27 +324,28 @@ class TestCalcPairInvalidations:
         assert result.data_valid is True
         assert result.last_error is None
 
-    def test_speed_filter(self):
+    def test_fix_over_max_speed_is_ignored(self):
         coord = _make_coordinator(max_speed_kmh=150.0)
-        state_a = _make_state("person.alice", 51.5, -0.1, accuracy=20.0)
+        before = datetime(2024, 6, 1, 11, 59, 0, tzinfo=UTC)
+        coord._fixes["person.alice"] = [(before, 51.5, -0.1, 20.0)]
+        # ~100 km in 60 s = ~6000 km/h > 150: rejected; the pair uses alice's last
+        # accepted fix (51.5, ~111 m from bob) and stays valid.
+        state_a = _make_state("person.alice", 52.4, -0.1, accuracy=20.0)
         state_b = _make_state("person.bob", 51.501, -0.1, accuracy=20.0)
         coord.hass.states.get = MagicMock(
             side_effect=lambda eid: state_a if eid == "person.alice" else state_b
         )
+        coord._record_fix("person.alice", state_a, _NOW)
         ps = _fresh_pair()
-        # Simulate a previous distance and time so speed check fires
-        ps.speed_base_distance_m = 0.0
-        ps.speed_base_time = datetime(2024, 6, 1, 11, 59, 0, tzinfo=UTC)  # 60s earlier
+        ps.data_valid = True
+        ps.distance_m = 111.0
 
-        # Distance jumped 100_000m in 60s → implied speed = 100000/60*3.6 = 6000 km/h > 150
-        with patch(
-            "custom_components.entity_distance.coordinator.ha_distance",
-            return_value=100_000.0,
-        ):
-            result = coord._calc_pair(ps, "person.alice", "person.bob", _NOW, set())
+        result = coord._calc_pair(ps, "person.alice", "person.bob", _NOW, {"person.alice"})
 
-        assert result.data_valid is False
-        assert result.last_error == "speed_filter"
+        assert "person.alice" in coord._rejected
+        assert result.data_valid is True
+        assert result.last_error is None
+        assert result.distance_m == pytest.approx(111.2, abs=0.5)
 
 
 # ---------------------------------------------------------------------------
@@ -457,72 +462,38 @@ class TestCalcPairDirection:
 
         assert result.direction is None
 
-    def test_stationary(self):
+    def _move(self, lat_from, lat_to):
+        """Alice moves from lat_from (60 s ago) to lat_to; Bob is still at 51.501."""
         coord = _make_coordinator()
-        state_a = _make_state("person.alice", 51.5, -0.1, 20)
+        coord._fixes["person.alice"] = [
+            (datetime(2024, 6, 1, 11, 59, 0, tzinfo=UTC), lat_from, -0.1, 20.0)
+        ]
+        state_a = _make_state("person.alice", lat_to, -0.1, 20)
         state_b = _make_state("person.bob", 51.501, -0.1, 20)
         coord.hass.states.get = MagicMock(
             side_effect=lambda eid: state_a if eid == "person.alice" else state_b
         )
-        ps = _fresh_pair()
-        ps.prev_distance_m = 300.0  # current will also be 300.0 → delta < 50m
-        ps.prev_calc_time = datetime(2024, 6, 1, 11, 59, 0, tzinfo=UTC)
-        ps.last_fix_distance_m = 300.0  # F1: direction baseline is last_fix_*
-        ps.last_fix_time = datetime(2024, 6, 1, 11, 59, 0, tzinfo=UTC)
+        coord._record_fix("person.alice", state_a, _NOW)
+        return coord._calc_pair(_fresh_pair(), "person.alice", "person.bob", _NOW, {"person.alice"})
 
-        with patch(
-            "custom_components.entity_distance.coordinator.ha_distance",
-            return_value=300.0,
-        ):
-            result = coord._calc_pair(ps, "person.alice", "person.bob", _NOW, {"person.alice"})
-
+    def test_stationary(self):
+        result = self._move(51.5, 51.5)
         assert result.direction == "stationary"
+        assert result.closing_speed_kmh == 0.0
+        assert result.eta_minutes is None
 
     def test_approaching(self):
-        coord = _make_coordinator()
-        state_a = _make_state("person.alice", 51.5, -0.1, 20)
-        state_b = _make_state("person.bob", 51.501, -0.1, 20)
-        coord.hass.states.get = MagicMock(
-            side_effect=lambda eid: state_a if eid == "person.alice" else state_b
-        )
-        ps = _fresh_pair()
-        ps.prev_distance_m = 600.0  # current 200m → delta = -400m → approaching
-        ps.prev_calc_time = datetime(2024, 6, 1, 11, 59, 0, tzinfo=UTC)
-        ps.last_fix_distance_m = 600.0  # F1: direction baseline is last_fix_*
-        ps.last_fix_time = datetime(2024, 6, 1, 11, 59, 0, tzinfo=UTC)
-
-        with patch(
-            "custom_components.entity_distance.coordinator.ha_distance",
-            return_value=200.0,
-        ):
-            # F2: −400m is an unambiguous move (≫ confident cutoff) → commits on the
-            # first fix without waiting for the N=2 confirmation.
-            result = coord._calc_pair(ps, "person.alice", "person.bob", _NOW, {"person.alice"})
-
+        # ~556 m closer in 60 s = ~33 km/h.
+        result = self._move(51.495, 51.5)
         assert result.direction == "approaching"
+        assert 32.0 < result.closing_speed_kmh < 35.0
         assert result.eta_minutes is not None
 
     def test_diverging(self):
-        coord = _make_coordinator()
-        state_a = _make_state("person.alice", 51.5, -0.1, 20)
-        state_b = _make_state("person.bob", 51.501, -0.1, 20)
-        coord.hass.states.get = MagicMock(
-            side_effect=lambda eid: state_a if eid == "person.alice" else state_b
-        )
-        ps = _fresh_pair()
-        ps.prev_distance_m = 200.0  # current 800m → delta = +600m → diverging
-        ps.prev_calc_time = datetime(2024, 6, 1, 11, 59, 0, tzinfo=UTC)
-        ps.last_fix_distance_m = 200.0  # F1: direction baseline is last_fix_*
-        ps.last_fix_time = datetime(2024, 6, 1, 11, 59, 0, tzinfo=UTC)
-
-        with patch(
-            "custom_components.entity_distance.coordinator.ha_distance",
-            return_value=800.0,
-        ):
-            # F2: +600m is an unambiguous move → commits diverging on the first fix.
-            result = coord._calc_pair(ps, "person.alice", "person.bob", _NOW, {"person.alice"})
-
+        result = self._move(51.5, 51.495)
         assert result.direction == "diverging"
+        assert 32.0 < result.closing_speed_kmh < 35.0
+        assert result.eta_minutes is None
 
 
 # ---------------------------------------------------------------------------

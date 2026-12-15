@@ -38,7 +38,7 @@ Each GPS device keeps its own recent fixes. Each side gets a rate from those fix
 
 | # | Rule | Code |
 |---|---|---|
-| H1 | Every trackable device in the pair sends no update (any update counts) for `resync_silence_s` (600 s): proximity is frozen for `resync_hold_s` (60 s). 0 behaves as the help text says. | `_calc_pair` |
+| H1 | Every trackable device in the pair sends no update (any update counts) for `resync_silence_s` (600 s): proximity is frozen for `resync_hold_s` (60 s). 0 behaves as the help text says. Silence spanning a restart counts: until a device's first update after the restart, its last update before it is used. | `_calc_pair` |
 | H2 | During the freeze, distance updates, today's zone time keeps counting every tick, and proximity time too when in proximity. Across midnight the new day starts at midnight (no double counting). | `_calc_pair` |
 | H3 | After silence + freeze (with freeze 0, at once): Direction Stationary, speed 0, ETA unknown. The next GPS fix updates them again. | `_calc_pair` |
 | H4 | Proximity starts at distance ≤ zone limit and ends above it. No margin. | `_calc_pair` |

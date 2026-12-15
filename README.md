@@ -334,7 +334,7 @@ The real rate from the slope above, with nothing subtracted. It is also shown wh
 eta_minutes = current_distance_m / approach_speed_m/s / 60
 ```
 
-**Only shown when Direction is Approaching and Approach Speed is at least 1 km/h**; otherwise `unknown`. Assumes constant speed — no traffic or route awareness. Capped at 1440 minutes (24 h), so a flat 1440 means "1 day or more". The sensor also has an `eta_status` attribute (`approaching` / `not_approaching` / `stationary`) so a card can show why there is no ETA (`approaching` with no ETA means the approach is below 1 km/h or its speed is not known yet).
+**Only shown when Direction is Approaching and Approach Speed is at least 1 km/h**; otherwise `unknown`. Assumes constant speed — no traffic or route awareness. Capped at 1440 minutes (24 h), so a flat 1440 means "1 day or more". The sensor also has an `eta_status` attribute (`approaching` / `not_approaching` / `stationary`) so a card can show why there is no ETA (`approaching` with no ETA means its speed is not known yet).
 
 ### Proximity Duration
 

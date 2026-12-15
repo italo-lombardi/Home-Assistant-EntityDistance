@@ -11,8 +11,8 @@ the span, 1 km/h floor), one fix commits, speed = |slope| with nothing subtracte
     F2 — a real move commits on its FIRST fix; a move inside the noise line (< 2 x
          accuracy) stays stationary, also across a timer tick.
     F3 — a 1-tick GPS dropout (no coordinates) inside the display grace window does not
-         reset Direction; the first fix after it keeps 'approaching' (that fix is a new
-         start for the device: speed unknown, direction kept).
+         reset Direction; the first fix after it keeps 'approaching' (the dropout is not
+         a fix: the device's list survives it, so that fix has a rate).
     F4 — Approach Speed is never above the true rate on a noisy (acc=150) approach and
          not 0, and on a steady > 2 min drive it IS the true rate (+-10 %): no clamp, no
          noise subtraction.
@@ -247,8 +247,8 @@ def test_f3_blip_preserves_streak():
         s_blip["state"] if s_blip else "missing",
     )
 
-    # ONE real fix after the dropout: a new start for Bob (no rate yet), so Direction is
-    # kept, never reset to 'unknown' or 'stationary'.
+    # ONE real fix after the dropout: Bob's fix list survived it, so the fix gives a rate
+    # and Direction stays approaching, never reset to 'unknown' or 'stationary'.
     inject("device_tracker.test_bob", _HOME_LAT, _LON, accuracy=20)
     time.sleep(7)
     s_after = state(f"sensor.{SLUG}_direction")

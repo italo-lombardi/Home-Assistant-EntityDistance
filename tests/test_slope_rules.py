@@ -217,6 +217,28 @@ class TestTeleport:
         assert A in coord._rejected
         assert [round(d) for d in _dists(coord, A)] == [2000, 1500]
 
+    async def test_rejected_fix_on_a_one_fix_side_keeps_speed_and_eta(self):
+        coord = await _pair(max_speed_kmh=150.0)
+        await _fix(coord, A, 0, 5000)  # A: one fix (e.g. its first after a restart)
+        await _fix(coord, B, 10, 0)
+        before = await _fix(coord, B, 40, 300)  # B moves 300 m toward A in 30 s
+        shown = (before.direction, before.closing_speed_kmh, before.eta_minutes)
+        assert shown[0] == "approaching" and shown[1]
+        ps = await _fix(coord, A, 50, 200_000)  # rejected glitch
+        assert A in coord._rejected
+        assert (ps.direction, ps.closing_speed_kmh, ps.eta_minutes) == shown
+
+    async def test_rejected_fix_keeps_home_elevation(self):
+        coord = await _pair(max_speed_kmh=150.0)
+        coord._max_vertical_accuracy_m = 100.0
+        coord.hass.config.elevation = 50
+        attrs = {"longitude": -0.1, "gps_accuracy": 10, "vertical_accuracy": 300}
+        for sec, dist in ((0, 1000), (10, 200_000)):
+            _arrive(coord, State(A, "home", {**attrs, "latitude": 51.5 + dist * M}), _s(sec))
+            ps = (await _recalc(coord, _s(sec)))[K]
+        assert A in coord._rejected
+        assert ps.altitude_a_m == 50.0
+
     def test_pace_same_time_is_infinite(self):
         f = (T0, 53.3, -6.2, 10.0)
         assert _pace(f, f) == math.inf

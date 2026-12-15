@@ -657,8 +657,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # Every valid arrival is a sample, a same-position re-send included.
         if is_valid_arrival and not rewrite and not entity_id.startswith("zone."):
             self._record_fix(entity_id, new_state, now)
-        # The re-write is not the device reporting: it leaves the shown motion alone.
-        if not rewrite:
+        # The re-write and a fix Max speed rejected are not the device reporting: they
+        # leave the shown motion alone.
+        if not rewrite and entity_id not in self._rejected:
             self._pending_updates.add(entity_id)
         self.hass.async_create_task(self._debouncer.async_call())
 
@@ -1121,7 +1122,11 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         vacc_a = ps.vertical_accuracy_a_m if rej_a else _extract_vertical_accuracy(src_a)
         vacc_b = ps.vertical_accuracy_b_m if rej_b else _extract_vertical_accuracy(src_b)
         if self._max_vertical_accuracy_m > 0:
-            if vacc_a is not None and vacc_a > self._max_vertical_accuracy_m and not home_a:
+            if (
+                vacc_a is not None
+                and vacc_a > self._max_vertical_accuracy_m
+                and not (home_a or rej_a)
+            ):
                 _LOGGER.debug(
                     "entity_distance: suppressing altitude for %s — vacc %.1f m > limit %.1f m",
                     entity_a,
@@ -1129,7 +1134,11 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     self._max_vertical_accuracy_m,
                 )
                 alt_a = None
-            if vacc_b is not None and vacc_b > self._max_vertical_accuracy_m and not home_b:
+            if (
+                vacc_b is not None
+                and vacc_b > self._max_vertical_accuracy_m
+                and not (home_b or rej_b)
+            ):
                 _LOGGER.debug(
                     "entity_distance: suppressing altitude for %s — vacc %.1f m > limit %.1f m",
                     entity_b,

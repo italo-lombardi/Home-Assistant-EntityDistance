@@ -181,6 +181,19 @@ class TestTeleport:
         assert (ps.altitude_a_m, ps.vertical_accuracy_a_m) == (100.0, 5.0)
         assert ps.heading_a_deg == 90
 
+    async def test_rejected_stale_home_fix_sets_no_home_elevation(self):
+        coord = await _pair(max_speed_kmh=150.0)
+        coord.hass.config.elevation = 300
+        await _fix(coord, A, 0, 19_500)
+        _arrive(
+            coord,
+            State(A, "home", {"latitude": 51.5, "longitude": -0.1, "gps_accuracy": 10}),
+            _s(10),
+        )
+        ps = (await _recalc(coord, _s(10)))[K]
+        assert A in coord._rejected
+        assert ps.altitude_a_m is None
+
     def test_pace_same_time_is_infinite(self):
         f = (T0, 53.3, -6.2, 10.0)
         assert _pace(f, f) == math.inf
@@ -399,6 +412,18 @@ class TestRates:
 # ---------------------------------------------------------------------------
 # Scanner (zone-centre) person after a restart
 # ---------------------------------------------------------------------------
+
+
+async def test_switch_to_zone_centre_against_a_one_fix_partner():
+    coord = _coord([A, B], resync_silence_s=0.0, max_speed_kmh=1000.0)
+    coord.states[Z] = _zone()
+    _arrive(coord, _at(B, 0), _s(0))  # parked partner, one fix
+    for sec, d in ((10, 1000), (25, 750), (40, 500)):
+        ps = await _fix(coord, A, sec, d)
+    assert ps.direction == "approaching" and ps.eta_minutes
+    _arrive(coord, _home(A), _s(50))  # arrives home: scanner, zone centre
+    ps = (await _recalc(coord, _s(50)))[K]
+    assert (ps.closing_speed_kmh, ps.eta_minutes) == (None, None)
 
 
 async def test_scanner_first_update_after_restart_keeps_direction():

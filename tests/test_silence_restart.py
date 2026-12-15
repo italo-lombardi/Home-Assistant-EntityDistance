@@ -278,3 +278,28 @@ class TestRestartStore:
         coord._pair_states[K].closing_speed_kmh = 0.0  # shown since the restart
         ps = await _fix(coord, A, 70, 1000)  # HA's boot re-write
         assert ps.closing_speed_kmh == 0.0
+
+    @pytest.mark.parametrize("max_speed", [0.0, 100_000.0])
+    async def test_rejection_rechecked_against_max_speed_as_set_now(self, max_speed):
+        coord = _coord([A, B], resync_silence_s=1800.0, max_speed_kmh=150.0)
+        _arrive(coord, _at(B, 0), _s(0))
+        await _fix(coord, A, 0, 2000)
+        await _fix(coord, A, 60, 1500)
+        await _fix(coord, A, 70, 100_000)  # rejected at 150 km/h
+        coord._max_speed_kmh = max_speed  # options change reloads the entry
+        coord = await _restart(coord, 100, {A: coord.states[A], B: coord.states[B]})
+        assert A not in coord._rejected
+        ps = (await _recalc(coord, _s(100)))[K]
+        assert ps.distance_m == pytest.approx(100_000, rel=0.01)
+
+    async def test_tracker_loading_after_setup_keeps_its_saved_fix(self):
+        coord = _coord([A, Z], resync_silence_s=1800.0, max_speed_kmh=1000.0)
+        coord.states[Z] = _zone()
+        await _fix(coord, A, -7200, 20000, key=KZ)
+        await _fix(coord, A, -7170, 20000, key=KZ)
+        coord = await _restart(coord, 0, {Z: coord.states[Z]})  # A not loaded yet
+        assert [x[0] for x in coord._fixes[A]] == [_s(-7170)]
+        await _fix(coord, A, 40, 20000, key=KZ)  # its late write of the restored position
+        assert [x[0] for x in coord._fixes[A]] == [_s(-7170)]
+        ps = await _fix(coord, A, 400, 10000, key=KZ)
+        assert (ps.direction, ps.closing_speed_kmh) == ("stationary", 0.0)

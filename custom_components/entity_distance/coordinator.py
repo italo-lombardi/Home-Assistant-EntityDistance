@@ -515,11 +515,11 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # position once more; that re-write is not a fix. A position Max speed had
         # rejected stays rejected (it is not shown and is not the baseline).
         for e in self._entities:
+            if e.startswith("zone."):
+                continue
             st = self.hass.states.get(e)
             coords, fallback = _resolve_coords(st, self.hass) if st else (None, True)
-            if coords is None or fallback or e.startswith("zone."):
-                continue
-            self._restored[e] = coords[:2]
+            known = coords is not None and not fallback
             stamps = [
                 ps.restored_update_a if ps.entity_a_id == e else ps.restored_update_b
                 for ps in (self._pair_states[k] for k in self._entity_to_pairs[e])
@@ -527,13 +527,20 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             stamp = max(filter(None, stamps), default=None)
             if e in self._saved_fixes:
                 fix, rejected = self._saved_fixes[e]
-            elif stamp is not None:
+            elif known and stamp is not None:
                 fix, rejected = (stamp, *coords), False
             else:
+                if known:
+                    self._restored[e] = coords[:2]
                 continue
             self._fixes[e] = [fix]
-            if rejected and coords[:2] != fix[1:3]:
-                self._rejected[e] = (stamp or fix[0], *coords)
+            # A tracker not loaded yet writes its pre-restart position later: that write
+            # is the re-write too.
+            self._restored[e] = coords[:2] if known else fix[1:3]
+            # Still rejected only if Max speed (as set now) still rejects it.
+            held = (stamp or fix[0], *coords) if known else None
+            if rejected and held and self._max_speed_kmh > 0 and self._too_fast(fix, held):
+                self._rejected[e] = held
 
         now = dt_util.now()
         for ps in self._pair_states.values():
@@ -1028,11 +1035,17 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 if not z
             ]
             rates = [r for _, r in sides if r is not None]
-            if any(r is None and e in pending for e, r in sides):
+            reported = [
+                e
+                for e, st in ((entity_a, state_a), (entity_b, state_b))
+                if e in pending and not _is_zone(st)
+            ]
+            if any(r is None and e in pending for e, r in sides) or (not rates and reported):
                 # A GPS side reporting with no rate yet (first fix since restart or since a
                 # zone-centre position): its motion is unknown, so speed/ETA are too;
                 # direction kept. A partner's update counts that side as rate 0 (one fix:
-                # not known to move), so a mover's rate still shows against it.
+                # not known to move), so a mover's rate still shows against it. A device that
+                # switched to its zone centre (fixed) against such a side: motion unknown too.
                 ps.closing_speed_kmh = ps.eta_minutes = None
             elif rates:
                 # A side counts only when its own rate clears its own noise line, so a
@@ -1084,8 +1097,8 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
 
         alt_a = ps.altitude_a_m if rej_a else _extract_altitude(src_a)
         alt_b = ps.altitude_b_m if rej_b else _extract_altitude(src_b)
-        home_a = alt_a is None and (state_a.state == "home" or _is_home_zone(state_a))
-        home_b = alt_b is None and (state_b.state == "home" or _is_home_zone(state_b))
+        home_a = not rej_a and alt_a is None and (state_a.state == "home" or _is_home_zone(state_a))
+        home_b = not rej_b and alt_b is None and (state_b.state == "home" or _is_home_zone(state_b))
         if home_a or home_b:
             elev = self.hass.config.elevation
             if elev is not None:

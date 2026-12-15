@@ -2,9 +2,12 @@
   "domain": "entity_distance",
   "name": "Entity Distance",
   "after_dependencies": [
+    "device_tracker",
     "http",
     "lovelace",
-    "mobile_app"
+    "mobile_app",
+    "person",
+    "zone"
   ],
   "codeowners": [
     "@italo-lombardi"

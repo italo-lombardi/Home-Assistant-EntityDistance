@@ -1202,9 +1202,6 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 prev_calc_time_snapshot = None
             self._resync_holding[k] = False
             self._resync_hold_until[k] = None
-            # Re-arm the staleness clocks (hidden resync_ref_*, NOT last_update_*, which
-            # must keep showing the real last arrival) only for non-zone sides so the hold
-            # doesn't re-arm immediately.
             # Still no update from any tracked device for GPS silence + freeze (e.g. a
             # restored direction with no fix since the restart): nothing is known to move.
             # A fix during the freeze keeps its own clock (not the freeze's).
@@ -1217,6 +1214,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 ps.direction = DIRECTION_STATIONARY
                 ps.closing_speed_kmh = 0.0
                 ps.eta_minutes = None
+            # Re-arm the staleness clocks (hidden resync_ref_*, NOT last_update_*, which
+            # must keep showing the real last arrival) only for non-zone sides so the hold
+            # doesn't re-arm immediately.
             if not _is_zone(state_a):
                 ps.resync_ref_a = now
             if not _is_zone(state_b):

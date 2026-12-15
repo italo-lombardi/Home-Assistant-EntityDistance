@@ -422,6 +422,19 @@ class TestSilenceRule:
         assert coord._resync_holding[K] is False
         assert ps.direction == "approaching"
 
+    async def test_silence_spanning_restart_still_counts(self):
+        """Restored direction with no update after the restart: Stationary after silence + freeze."""
+        coord = _coord([A, B], resync_silence_s=600.0)
+        coord._resync_hold_s = 60.0
+        ps = coord._pair_states[K]
+        ps.direction, ps.distance_m = "approaching", 750.0
+        ps.restored_update_a = ps.restored_update_b = _s(-60)
+        coord.states.update({A: _at(A, 750), B: _at(B, 0)})
+        assert (await _recalc(coord, _s(60)))[K].direction == "approaching"
+        await _recalc(coord, _s(540))  # 600 s since the last real update: freeze arms
+        ps = (await _recalc(coord, _s(601)))[K]
+        assert (ps.direction, ps.closing_speed_kmh, ps.eta_minutes) == ("stationary", 0.0, None)
+
 
 # ---------------------------------------------------------------------------
 # Hold: today's zone time keeps counting, a new day starts at midnight

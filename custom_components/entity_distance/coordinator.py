@@ -1064,24 +1064,24 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         if self._resync_silence_s > 0:
             _fixed_a = zone_fallback_a and not (zone_fallback_b or _is_zone(state_b))
             _fixed_b = zone_fallback_b and not (zone_fallback_a or _is_zone(state_a))
-            _check_a = not _is_zone(state_a) and not _fixed_a and ps.last_update_a is not None
-            _check_b = not _is_zone(state_b) and not _fixed_b and ps.last_update_b is not None
+            # After a restart no live arrival exists yet: fall back to the restored stamp
+            # (the device's real last update) so silence spanning the restart still counts.
+            _lu_a = ps.last_update_a or ps.restored_update_a
+            _lu_b = ps.last_update_b or ps.restored_update_b
+            _check_a = not _is_zone(state_a) and not _fixed_a and _lu_a is not None
+            _check_b = not _is_zone(state_b) and not _fixed_b and _lu_b is not None
             # Only fire when there is at least one trackable (non-zone) side
             # AND every trackable side is stale. A zone's last_update is not a liveness
             # signal (it only moves with occupancy), so it does not count as staleness.
             if _check_a or _check_b:
                 a_stale = (
                     _check_a
-                    and (
-                        now - max(ps.last_update_a, ps.resync_ref_a or ps.last_update_a)
-                    ).total_seconds()
+                    and (now - max(_lu_a, ps.resync_ref_a or _lu_a)).total_seconds()
                     >= self._resync_silence_s
                 )
                 b_stale = (
                     _check_b
-                    and (
-                        now - max(ps.last_update_b, ps.resync_ref_b or ps.last_update_b)
-                    ).total_seconds()
+                    and (now - max(_lu_b, ps.resync_ref_b or _lu_b)).total_seconds()
                     >= self._resync_silence_s
                 )
                 all_trackable_stale = (not _check_a or a_stale) and (not _check_b or b_stale)

@@ -13,6 +13,7 @@ zone.home are restored afterwards. Run time ~4 minutes.
     python3 tests/smoke_v056.py
 """
 
+import statistics
 import sys
 import time
 
@@ -59,6 +60,7 @@ def test_zone_write(zone: Entry, orig_zone: dict) -> None:
     inject(ALICE, near, lon)
     time.sleep(125)
     inject(ALICE, near, lon)
+    t1 = time.time()
     time.sleep(10)
     inject(ALICE, near + _STEP, lon)
     t2 = time.time()
@@ -95,7 +97,10 @@ def test_zone_write(zone: Entry, orig_zone: dict) -> None:
 
     time.sleep(5)
     inject(ALICE, near + 2 * _STEP, lon)
-    bound = 100 / (time.time() - t2) * 3.6 * 1.25  # 1.25 = timing slack
+    t3 = time.time()
+    # Approach Speed is the least-squares slope over Alice's last 120 s of fixes.
+    fit = statistics.linear_regression([t1, t2, t3], [0, 100, 200]).slope
+    bound = fit * 3.6 * 1.25  # 1.25 = timing slack
     got = wait_for(lambda: (num(speed) or 0) > 0 and value(direction) == "diverging", settle + 10)
     s = kmh(speed)
     check("next Alice fix still diverging", got, value(direction))

@@ -17,9 +17,10 @@ Tracker pair "Alice & Bob (2 entities)" (Max speed 0):
   REPEAT     Bob parks and keeps re-sending the same position (the car stopped, phone still
              reporting): each re-send is a sample, so the speed drops within ~50 s and
              Direction turns Stationary (speed 0, ETA unknown) within ~2.5 min.
-  AGING      Bob drives away, then goes quiet while Alice keeps reporting: Alice's fixes do
-             not reset Bob's motion (still diverging at ~60 s), and once Bob has been quiet
-             longer than the span his speed was measured over, Direction is Stationary.
+  AGING      (GPS silence 60 s / freeze 180 s) Bob drives away, then goes quiet while Alice
+             keeps reporting: Alice's fixes do not reset Bob's motion (still diverging at
+             ~60 s and ~160 s), and once Bob has been quiet for silence + freeze, Direction
+             is Stationary.
   MAX-SPEED-0 a 300 km jump in ~10 s is accepted (0 = off, no hidden 1000 km/h cap).
   SILENCE    options set to GPS silence 60 s / freeze 180 s: with no update from either
              device, Direction ends Stationary, speed 0, ETA unknown, not before silence +
@@ -246,7 +247,8 @@ def test_raw_speed_and_repeats(p: Pair):
 
 
 def test_aging(p: Pair, lat: float):
-    section("AGING: mover quiet longer than its measured span -> its motion counts as 0")
+    section("AGING: mover quiet for GPS silence + freeze -> its motion counts as 0")
+    quiet = 60.0 + 180.0  # options set by main() for this section
     lat, true_kmh = drive(p, lat, _STEP, 13)  # 130 s: the whole window is the drive
     t_quiet = time.time() - p.settle
     check("Bob driving away -> diverging", value(p.direction) == "diverging", value(p.direction))
@@ -266,9 +268,19 @@ def test_aging(p: Pair, lat: float):
     inject(ALICE, _A_LAT)
     time.sleep(p.settle)
     check(
-        "~160 s quiet (> ~130 s span): Stationary, speed 0",
-        value(p.direction) == "stationary" and kmh(p.speed) == 0,
+        "~160 s quiet (< silence + freeze): partner's fix still keeps Bob's motion",
+        value(p.direction) == "diverging",
         f"{value(p.direction)} {value(p.speed)}",
+    )
+
+    done = wait_for(
+        lambda: value(p.direction) == "stationary", quiet + 120 - (time.time() - t_quiet), 1
+    )
+    took = time.time() - t_quiet
+    check(
+        f"Stationary, speed 0 once quiet for silence + freeze ({quiet:.0f} s)",
+        done and took >= quiet - p.settle and kmh(p.speed) == 0,
+        f"after {took:.0f} s {value(p.direction)} {value(p.speed)}" if done else "never",
     )
     return lat
 
@@ -281,6 +293,7 @@ def test_max_speed_off(p: Pair, lat: float):
     inject(BOB, lat + _JUMP_DEG)  # ~300 km in ~10 s (~100 000 km/h)
     got = wait_for(lambda: (num(p.distance) or 0) > 250_000, p.settle + 10)
     check("300 km jump in ~10 s accepted", got, value(p.distance))
+    return lat + _JUMP_DEG
 
 
 def test_silence(p: Pair):
@@ -379,10 +392,10 @@ def main() -> int:
             apply(base)
         test_first_fix_after_restart(pair)
         lat = test_raw_speed_and_repeats(pair)
-        lat = test_aging(pair, lat)
-        test_max_speed_off(pair, lat)
+        lat = test_max_speed_off(pair, lat)
         opts_changed = True
         apply({**base, "resync_silence_s": 60, "resync_hold_s": 180})  # reloads the entry
+        test_aging(pair, lat)
         test_silence(pair)
     finally:
         section("Restore")

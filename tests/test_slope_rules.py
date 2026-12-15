@@ -385,24 +385,24 @@ class TestCarStops:
             _arrive(coord, _at(B, 0, acc=11), _s(sec))
             ps = (await _recalc(coord, _s(sec)))[K]
             dirs[sec] = (ps.direction, ps.closing_speed_kmh, ps.eta_minutes)
-        # Its rate holds while silent under GPS silence (600 s); from then on it is 0.
-        # GPS silence 0 (off): never.
-        assert all(dirs[s][0] == "approaching" for s in range(180, 661, 60))
+        # Its rate holds while silent under GPS silence + freeze (600 + 60 s); from then
+        # on it is 0. GPS silence 0 (off): never.
+        assert all(dirs[s][0] == "approaching" for s in range(180, 721, 60))
         if silence_s:
-            assert dirs[720] == dirs[900] == ("stationary", 0.0, None)
+            assert dirs[780] == dirs[900] == ("stationary", 0.0, None)
         else:
             assert dirs[900][0] == "approaching"
 
-    async def test_silent_car_vs_zone_stationary_on_the_tick_at_gps_silence(self):
+    async def test_silent_car_vs_zone_stationary_after_silence_and_freeze(self):
         coord = _coord([A, Z], resync_silence_s=600.0)
         _arrive(coord, _zone(), _s(-3600))
         await _drive_then_stop(coord, KZ, 10)
         for sec in range(180, 661, 60):  # 1-min timer ticks, no update from anyone
             ps = (await _recalc(coord, _s(sec)))[KZ]
             assert ps.direction == "approaching", sec
-        # 600 s silent at 720: the tick recalculates it as stopped (and the freeze arms).
+        # 600 s silent at 720: the freeze arms, direction kept; Stationary once it ends.
         ps = (await _recalc(coord, _s(720)))[KZ]
-        assert (ps.direction, ps.closing_speed_kmh, ps.eta_minutes) == ("stationary", 0.0, None)
+        assert ps.direction == "approaching"
         assert coord._resync_holding[KZ] is True
         ps = (await _recalc(coord, _s(780)))[KZ]
         assert (ps.direction, ps.closing_speed_kmh, ps.eta_minutes) == ("stationary", 0.0, None)

@@ -97,7 +97,8 @@ class TestSilentSide:
         ps = coord._pair_states[KZ]
         ps.direction = "approaching"  # restored
         await _fix(coord, A, 0, 3000, key=KZ)  # first fix since the restart: no rate yet
-        ps = (await _recalc(coord, _s(600)))[KZ]
+        assert (await _recalc(coord, _s(600)))[KZ].direction == "approaching"
+        ps = (await _recalc(coord, _s(660)))[KZ]  # GPS silence 600 s + freeze 60 s
         assert (ps.direction, ps.closing_speed_kmh) == ("stationary", 0.0)
 
     async def test_zone_centre_side_has_no_silence(self):

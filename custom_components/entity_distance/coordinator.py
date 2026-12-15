@@ -630,7 +630,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         now = dt_util.now()
         pending = set(self._pending_updates)
         self._pending_updates.clear()
-        # A GPS side that has just gone silent for resync_silence_s is recalculated on the
+        # A GPS side that has just gone silent (GPS silence + freeze) is recalculated on the
         # tick too (its rate is now 0): no partner or zone update may come to do it.
         silent = {e for e in self._fixes if self._is_silent(e, now)}
         pending |= silent - self._silent
@@ -731,9 +731,10 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             h.pop(0)
 
     def _is_silent(self, entity_id: str, now: datetime) -> bool:
-        """No fix for resync_silence_s (0 = off): the device is no longer known to move."""
+        """No fix for GPS silence + freeze (silence 0 = off): no longer known to move."""
         h = self._fixes.get(entity_id)
-        return bool(h) and 0 < self._resync_silence_s <= (now - h[-1][0]).total_seconds()
+        quiet = self._resync_silence_s + self._resync_hold_s
+        return bool(h) and self._resync_silence_s > 0 and (now - h[-1][0]).total_seconds() >= quiet
 
     def _side_rate(
         self, entity_id: str, lat: float, lon: float, now: datetime
@@ -745,7 +746,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         last SLOPE_WINDOW_S alone are used when they show a clear move (rate at least
         WINDOW_RATE_TRUST_FACTOR x their own noise line); otherwise the older fix before
         them is included, so a sparse tracker spans its own gap. (0, 0) when silent for
-        resync_silence_s and for the single fix after such a silence (treated as stopped).
+        GPS silence + freeze and for the single fix after such a silence (treated as stopped).
         None with fewer than 2 fixes (first fix since restart or since a zone-centre
         position) or no time span.
         """

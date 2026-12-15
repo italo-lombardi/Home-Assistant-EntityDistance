@@ -428,6 +428,17 @@ class TestSilenceRule:
         ps = (await _recalc(coord, _s(631)))[K]
         assert (ps.direction, ps.closing_speed_kmh, ps.eta_minutes) == ("stationary", 0.0, None)
 
+    async def test_fix_during_freeze_keeps_its_own_clock(self):
+        """Freeze ends while the fix from inside it is younger than silence + freeze: kept."""
+        coord = await self._silent_pair(60.0, 180.0)
+        await _recalc(coord, _s(100))  # hold arms, until 280
+        assert coord._resync_holding[K] is True
+        _arrive(coord, _at(A, 500), _s(110))
+        _arrive(coord, _at(A, 250), _s(120))
+        ps = (await _recalc(coord, _s(281)))[K]  # A quiet 161 s < 240 s
+        assert coord._resync_holding[K] is False
+        assert ps.direction == "approaching"
+
     async def test_silence_0_never_forces_stationary(self):
         coord = await self._silent_pair(0.0, 60.0)
         ps = (await _recalc(coord, _s(36_000)))[K]

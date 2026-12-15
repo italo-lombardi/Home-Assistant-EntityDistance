@@ -206,6 +206,17 @@ class TestTeleport:
         assert ps.direction == "approaching"
         assert ps.closing_speed_kmh == pytest.approx(45, rel=0.02)  # slope over 0/30/60 s
 
+    async def test_rejection_stands_through_a_gps_dropout(self):
+        coord = await _pair(max_speed_kmh=150.0)
+        await _fix(coord, A, 0, 2000)
+        await _fix(coord, A, 30, 1500)
+        await _fix(coord, A, 40, 300_000)  # rejected
+        _arrive(coord, State(A, "not_home", {"source_type": "gps"}), _s(45))  # dropout
+        assert A in coord._rejected
+        await _fix(coord, A, 50, 300_100)  # the same glitch again, near the held one
+        assert A in coord._rejected
+        assert [round(d) for d in _dists(coord, A)] == [2000, 1500]
+
     def test_pace_same_time_is_infinite(self):
         f = (T0, 53.3, -6.2, 10.0)
         assert _pace(f, f) == math.inf

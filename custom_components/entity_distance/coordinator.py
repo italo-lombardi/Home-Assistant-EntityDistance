@@ -1500,7 +1500,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     else None
                 ),
             }
-        # Each GPS entity's last accepted fix (and whether its latest fix was rejected).
+        # Each GPS entity's last accepted fix (and its held rejected fix, at its own time).
         payload["_fixes"] = {
             e: [
                 h[-1][0].isoformat(),

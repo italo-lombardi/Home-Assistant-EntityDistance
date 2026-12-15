@@ -16,6 +16,7 @@ from tests.test_slope_rules import (
     _arrive,
     _at,
     _coord,
+    _dists,
     _fix,
     _home,
     _recalc,
@@ -328,3 +329,17 @@ class TestRestartStore:
         assert A in coord._rejected
         ps = (await _recalc(coord, _s(1100)))[K]
         assert ps.distance_m == pytest.approx(1500, abs=2)
+
+    async def test_late_tracker_with_a_saved_rejection(self):
+        coord = _coord([A, B], resync_silence_s=1800.0, max_speed_kmh=150.0)
+        _arrive(coord, _at(B, 0), _s(0))
+        await _fix(coord, A, 0, 2000)
+        await _fix(coord, A, 60, 1500)
+        await _fix(coord, A, 70, 100_000)  # rejected
+        glitch = coord.states[A]
+        coord = await _restart(coord, 100, {B: coord.states[B]})  # A not loaded yet
+        assert A in coord._rejected
+        _arrive(coord, glitch, _s(130))  # its late write: the rejected position
+        assert A not in coord._pending_updates  # taken as HA's re-write, not a report
+        assert A in coord._rejected
+        assert [round(d) for d in _dists(coord, A)] == [1500]

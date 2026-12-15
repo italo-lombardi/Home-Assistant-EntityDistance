@@ -45,7 +45,7 @@ Each GPS device keeps its own recent fixes. Each side gets a rate from those fix
 | H5 | Each valid tick adds the elapsed time to today's zone bucket. Today counters reset at midnight. | `_calc_pair` |
 | H6 | Restart: today counters come back only on the same day. An open proximity session gets the downtime credited. | `_async_load_state` |
 | H7 | Reliable = each side has 3 or more updates in the last 30 min. A zone always passes. | `_passes` |
-| H8 | The pair goes invalid on: missing entity, unavailable, no coordinates, accuracy above 300 m. (A Max speed jump does not invalidate; it is ignored.) An update with no coordinates (a GPS dropout) is not a fix: the device's list and any Max speed rejection stand. | `_invalidate` |
+| H8 | The pair goes invalid on: missing entity, unavailable, no coordinates, accuracy above 300 m. (A Max speed jump does not invalidate; it is ignored.) An update with no coordinates (a GPS dropout) is not a fix: the device's list and any Max speed rejection stand. The first fix after it gives a rate over the gap, as after any silence shorter than GPS silence. | `_invalidate` |
 
 ## Every user-set number is exact
 

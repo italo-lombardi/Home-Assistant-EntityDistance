@@ -345,9 +345,18 @@ class TestRestartStore:
         assert coord._rejected[A][0] == _s(70)  # still the held fix at its own time
         assert [round(d) for d in _dists(coord, A)] == [1500]
 
-    @pytest.mark.parametrize(("max_speed", "gap_s"), [(500.0, 540), (0.0, 540), (500.0, 2000)])
-    async def test_held_fix_accepted_at_setup_joins_the_window(self, max_speed, gap_s):
-        coord = _coord([A, B], resync_silence_s=1800.0, max_speed_kmh=150.0)
+    @pytest.mark.parametrize(
+        ("max_speed", "gap_s", "silence"),
+        [
+            (500.0, 540, 1800.0),
+            (0.0, 540, 1800.0),
+            (500.0, 2000, 1800.0),
+            (500.0, 1800, 1800.0),
+            (500.0, 2000, 0.0),
+        ],
+    )
+    async def test_held_fix_accepted_at_setup_joins_the_window(self, max_speed, gap_s, silence):
+        coord = _coord([A, B], resync_silence_s=silence, max_speed_kmh=150.0)
         _arrive(coord, _at(B, 0), _s(0))
         await _fix(coord, A, 0, 2000)
         await _fix(coord, A, 60, 1500)
@@ -358,11 +367,16 @@ class TestRestartStore:
         far = coord.states[A]
         coord = await _restart(coord, t + 100, {A: far, B: coord.states[B]})
         assert A not in coord._rejected
+        start = 50_000 if gap_s < 1800 else 200_000
+        restarted = (
+            0 < silence <= gap_s
+        )  # the window starts again after a silence, as in _record_fix
+        assert [round(d) for d in _dists(coord, A)] == ([start] if restarted else [1500, start])
+        assert (A in coord._resumed) == restarted
         _arrive(coord, far, _s(t + 110))  # boot re-write of that position
-        if gap_s >= 1800:  # accepted after a silence: counts as stopped, no rate over the gap
+        if restarted:  # accepted after a silence: counts as stopped, no rate over the gap
             ps = await _fix(coord, B, t + 120, 0)
             assert (ps.direction, ps.closing_speed_kmh) == ("stationary", 0.0)
-        start = 50_000 if gap_s < 1800 else 200_000
         ps = await _fix(coord, A, t + 160, start - 1000)  # then approaching at 60 km/h
         assert ps.direction == "approaching"
         assert ps.closing_speed_kmh == pytest.approx(1000 / 160 * 3.6, rel=0.05)

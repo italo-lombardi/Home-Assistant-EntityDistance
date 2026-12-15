@@ -15,12 +15,12 @@ Each GPS device keeps its own recent fixes. Each side gets a rate from those fix
 | D4 | Side rate = least-squares slope of that side's distance to the other side's current position. The fixes of the last 120 s are used alone when their rate is at least 2 × their own noise line; otherwise the fix before them is included. A zone, or a scanner zone-centre side, has rate 0. Pair rate = sum of side rates. | `_side_rate`, `WINDOW_RATE_TRUST_FACTOR` |
 | D5 | Noise line per side = max(15 m, 2 × mean accuracy) / span of its fixes. A side counts only when its own rate clears its own noise line (a parked partner's jitter adds nothing); counting sides combined by root-sum-square, floor 1 km/h. | `STATIONARY_THRESHOLD_FACTOR`, `STATIONARY_THRESHOLD_MIN_M`, `ETA_MIN_SPEED_KMH` |
 | D6 | \|pair rate\| below the line: Stationary. Otherwise Approaching (shrinking) or Diverging (growing). One fix commits; no confirmation step, no holds. | `_calc_pair` |
-| D7 | Aging: when either side sends an update, a side silent longer than the span its rate was measured over counts as rate 0. | `_side_rate` |
+| D7 | A GPS side with no fix for `resync_silence_s` (GPS silence; 0 = off) counts as stopped (rate 0). Checked on every recalculation and on the 1-minute tick, so zone pairs clear too. Until then its last rate is kept: a moving phone is never hidden. | `_is_silent`, `_side_rate`, `_async_update_data` |
 | D8 | Both sides are zones: Stationary, speed 0. | `_calc_pair` |
 | D9 | A scanner zone-centre position empties that device's list. Never compared across a GPS / zone-centre switch; direction is kept on the switch. After the switch back to GPS, speed and ETA are unknown until the device's second GPS fix (S3). The first tick after a restart only records the state. | `_record_fix` |
 | D10 | The 1-minute timer tick alone never adds a fix. | `_async_tick` |
 | D11 | Invalid pair: the last value shows for the grace window (900 s), then the sensor is unavailable. | `_invalidate` |
-| D12 | After a restart, the last direction comes back if it is younger than the grace window; speed and ETA do not (unknown until a rate exists). The fix lists are not saved. | `_async_load_state` |
+| D12 | After a restart, the last direction comes back if it is younger than the grace window; speed and ETA do not (unknown until a rate exists). The fix lists are not saved. HA's boot re-write of a device's pre-restart position is a fix from before the restart: it is stamped at that device's last update before the restart (dropped when unknown). | `_async_load_state`, `async_setup`, `_record_fix` |
 
 ## Approach Speed and ETA
 

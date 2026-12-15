@@ -351,7 +351,7 @@ async def test_scanner_first_update_after_restart_keeps_direction():
 
 
 # ---------------------------------------------------------------------------
-# Rule 8 aging and rule 9 silence: the car approaches, then stops for 5 minutes
+# Rule 8 per-side silence and rule 9 silence: the car approaches, then stops
 # ---------------------------------------------------------------------------
 
 
@@ -375,27 +375,36 @@ class TestCarStops:
         assert first_still <= 240  # within the 120 s window after the stop
         assert all(d == "stationary" for s, d in seen.items() if s >= first_still)
 
-    async def test_silent_car_ages_out_when_partner_reports(self):
-        coord = await _pair()
+    @pytest.mark.parametrize("silence_s", [600.0, 0.0])
+    async def test_silent_car_counts_as_stopped_after_gps_silence(self, silence_s):
+        coord = await _pair(resync_silence_s=silence_s)
         await _drive_then_stop(coord, K, 10)
-        # Car silent; parked partner reports every 60 s.
+        # Car silent from 120 s; parked partner reports every 60 s.
         dirs = {}
-        for sec in (180, 240, 300, 360, 420):
+        for sec in range(180, 901, 60):
             _arrive(coord, _at(B, 0, acc=11), _s(sec))
             ps = (await _recalc(coord, _s(sec)))[K]
             dirs[sec] = (ps.direction, ps.closing_speed_kmh, ps.eta_minutes)
-        # Car's last span 120 s (window) + one fix: silent longer than that -> rate 0.
-        assert dirs[180][0] == "approaching"
-        assert dirs[300] == dirs[420] == ("stationary", 0.0, None)
+        # Its rate holds while silent under GPS silence (600 s); from then on it is 0.
+        # GPS silence 0 (off): never.
+        assert all(dirs[s][0] == "approaching" for s in range(180, 661, 60))
+        if silence_s:
+            assert dirs[720] == dirs[900] == ("stationary", 0.0, None)
+        else:
+            assert dirs[900][0] == "approaching"
 
-    async def test_silent_car_vs_zone_frozen_until_silence_and_hold(self):
+    async def test_silent_car_vs_zone_stationary_on_the_tick_at_gps_silence(self):
         coord = _coord([A, Z], resync_silence_s=600.0)
         _arrive(coord, _zone(), _s(-3600))
         await _drive_then_stop(coord, KZ, 10)
-        for sec in range(180, 721, 60):  # 1-min timer ticks; the hold arms at 720
+        for sec in range(180, 661, 60):  # 1-min timer ticks, no update from anyone
             ps = (await _recalc(coord, _s(sec)))[KZ]
             assert ps.direction == "approaching", sec
-        ps = (await _recalc(coord, _s(120 + 600 + 60)))[KZ]
+        # 600 s silent at 720: the tick recalculates it as stopped (and the freeze arms).
+        ps = (await _recalc(coord, _s(720)))[KZ]
+        assert (ps.direction, ps.closing_speed_kmh, ps.eta_minutes) == ("stationary", 0.0, None)
+        assert coord._resync_holding[KZ] is True
+        ps = (await _recalc(coord, _s(780)))[KZ]
         assert (ps.direction, ps.closing_speed_kmh, ps.eta_minutes) == ("stationary", 0.0, None)
 
 

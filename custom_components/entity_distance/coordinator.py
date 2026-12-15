@@ -444,6 +444,11 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         self._rejected: set[str] = set()
         # Entities whose window restarted after a silence (single fix counts as rate 0).
         self._resumed: set[str] = set()
+        # GPS sides silent for resync_silence_s at the last recalculation (rate 0).
+        self._silent: set[str] = set()
+        # Position each entity had at setup (HA's restored pre-restart state) and the
+        # device's last real update before the restart (from the store; None if unknown).
+        self._restored: dict[str, tuple[tuple[float, float], datetime | None]] = {}
         self._store: Store = Store(hass, 1, f"{DOMAIN}_group_state_{entry.entry_id}")
 
     @property
@@ -495,6 +500,18 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
 
     async def async_setup(self) -> None:
         await self._async_load_state()
+        # At boot HA writes each tracker's pre-restart position once more: that position
+        # was measured before the restart, so it is stamped at the device's last update
+        # then, not at its arrival (else the first real fix gives a rate over seconds).
+        for e in self._entities:
+            st = self.hass.states.get(e)
+            coords, fallback = _resolve_coords(st, self.hass) if st else (None, True)
+            if coords is not None and not fallback and not e.startswith("zone."):
+                stamps = [
+                    ps.restored_update_a if ps.entity_a_id == e else ps.restored_update_b
+                    for ps in (self._pair_states[k] for k in self._entity_to_pairs[e])
+                ]
+                self._restored[e] = coords[:2], max(filter(None, stamps), default=None)
 
         now = dt_util.now()
         for ps in self._pair_states.values():
@@ -613,6 +630,11 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         now = dt_util.now()
         pending = set(self._pending_updates)
         self._pending_updates.clear()
+        # A GPS side that has just gone silent for resync_silence_s is recalculated on the
+        # tick too (its rate is now 0): no partner or zone update may come to do it.
+        silent = {e for e in self._fixes if self._is_silent(e, now)}
+        pending |= silent - self._silent
+        self._silent = silent
 
         pair_states_out: dict[tuple[str, str], PairState] = {}
 
@@ -673,6 +695,13 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         a rate across that gap is an average over hours (a flight), not its motion now.
         """
         coords, fallback = _resolve_coords(state, self.hass)
+        # The first arrival repeating the restored position is HA's boot re-write: a fix
+        # from before the restart (not one at all when its time is unknown).
+        restored = self._restored.pop(entity_id, None)
+        if restored and coords is not None and not fallback and coords[:2] == restored[0]:
+            if restored[1] is None:
+                return
+            now = restored[1]
         h = self._fixes.setdefault(entity_id, [])
         if coords is None or fallback:
             h.clear()
@@ -701,6 +730,11 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         while len(h) > 2 and (now - h[1][0]).total_seconds() > SLOPE_WINDOW_S:
             h.pop(0)
 
+    def _is_silent(self, entity_id: str, now: datetime) -> bool:
+        """No fix for resync_silence_s (0 = off): the device is no longer known to move."""
+        h = self._fixes.get(entity_id)
+        return bool(h) and 0 < self._resync_silence_s <= (now - h[-1][0]).total_seconds()
+
     def _side_rate(
         self, entity_id: str, lat: float, lon: float, now: datetime
     ) -> tuple[float, float] | None:
@@ -710,12 +744,13 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         alone could fake: max(15 m, 2 x mean accuracy) over the span. The fixes of the
         last SLOPE_WINDOW_S alone are used when they show a clear move (rate at least
         WINDOW_RATE_TRUST_FACTOR x their own noise line); otherwise the older fix before
-        them is included, so a sparse tracker spans its own gap. (0, 0) for the single
-        fix after a silence (still treated as stopped). None with fewer than 2 fixes
-        (first fix since restart or since a zone-centre position) or no time span.
+        them is included, so a sparse tracker spans its own gap. (0, 0) when silent for
+        resync_silence_s and for the single fix after such a silence (treated as stopped).
+        None with fewer than 2 fixes (first fix since restart or since a zone-centre
+        position) or no time span.
         """
         h = self._fixes.get(entity_id) or []
-        if len(h) == 1 and entity_id in self._resumed:
+        if self._is_silent(entity_id, now) or (len(h) == 1 and entity_id in self._resumed):
             return 0.0, 0.0
         ts = [(x[0] - h[-1][0]).total_seconds() for x in h]
         ds = [ha_distance(x[1], x[2], lat, lon) for x in h]
@@ -727,10 +762,6 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             noise_m = max(STATIONARY_THRESHOLD_MIN_M, STATIONARY_THRESHOLD_FACTOR * acc)
             return statistics.linear_regression(ts[i:], ds[i:]).slope, noise_m / -ts[i]
 
-        # Evidence ages out: silent for longer than the span it was measured over, the
-        # side is no longer known to move (a mover that parked and went quiet).
-        if (now - h[-1][0]).total_seconds() > -ts[0]:
-            return 0.0, fit(0)[1]
         # The window is the side's own (the SLOPE_WINDOW_S before its latest fix, as kept
         # by _record_fix), so its rate does not change with the time it is read at.
         if -ts[0] > SLOPE_WINDOW_S and len(h) > 2 and ts[1] < 0:

@@ -4,17 +4,17 @@
 
 ### Changed
 
-- **Direction:** worked out from each device's own recent movement (last 2 minutes, or its own gap for a tracker that reports less often), so a parked partner that keeps reporting no longer resets a moving one, and its GPS jitter no longer hides it. One fix is enough to change direction.
+- **Direction:** worked out from each device's own recent movement (last 2 minutes, or its own gap for a tracker that reports less often), so a parked partner that keeps reporting no longer resets a moving one, and its GPS jitter no longer hides it. Once a device has a rate, one new fix is enough to change direction.
 - **Approach Speed:** shows the real speed (nothing subtracted); ETA follows it.
 - **Max speed:** a jump is checked against the same device's previous fix over the time it was silent. A rejected fix is ignored for that device only (its last accepted fix is used) instead of blanking the pair; the partner's updates still show. 0 = off, with no hidden limit.
-- **GPS silence:** when every device in a pair stops reporting, the pair shows Stationary, speed 0 and no ETA after the freeze.
+- **GPS silence:** a device with no fix for the GPS silence time counts as stopped; until then its last movement is kept, so a moving phone is never hidden. When every device in a pair stops reporting, the pair shows Stationary, speed 0 and no ETA after the freeze. A tracker that reports less often than the GPS silence time (default 600 s) shows Stationary: raise the setting above its update gap (1800 s for iPhones).
 - Clearer help for Max speed, grace window, GPS silence and freeze duration, in all languages.
 
 ### Fixed
 
 - **After a flight:** the pair no longer stays blank; the landing fix is accepted. A fix after a device's long silence (GPS silence setting) starts its movement again, so a landing no longer shows the flight's average speed with a near-zero ETA.
 - **Freeze:** today's zone and proximity time keep counting during the proximity freeze, also across midnight.
-- **Restart:** Approach Speed and ETA are not restored as live values; they stay unknown until a device's second fix after the restart, instead of a speed averaged since before the restart. A zone occupancy change no longer blanks a shown speed.
+- **Restart:** Approach Speed and ETA are not restored as live values; they stay unknown until a device's second fix after the restart, instead of a speed averaged since before the restart. HA re-sending a device's old position at boot no longer counts as a fresh fix (it gave a speed over seconds). A zone occupancy change no longer blanks a shown speed.
 
 ## [0.5.1] - 2026-12-11
 

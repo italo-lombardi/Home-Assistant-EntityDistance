@@ -153,6 +153,8 @@ def _make_coordinator(
     coord._fixes = {}
     coord._rejected = set()
     coord._resumed = set()
+    coord._silent = set()
+    coord._restored = {}
     coord.hass = MagicMock()
     coord._entry = MagicMock()
     coord._entities = ["person.alice", "person.bob"]

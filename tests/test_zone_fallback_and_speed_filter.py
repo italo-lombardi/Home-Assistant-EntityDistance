@@ -71,6 +71,8 @@ def _make_coord_coordinator(
     coord._fixes = {}
     coord._rejected = set()
     coord._resumed = set()
+    coord._silent = set()
+    coord._restored = {}
     coord._entities = entities
     coord._entry_threshold_m = entry_threshold_m
     coord._exit_threshold_m = exit_threshold_m
@@ -838,13 +840,14 @@ class TestOneSideZoneFallbackDirection:
         tick(t0 + timedelta(minutes=2), 4.0, {gps_id})
         r = tick(t0 + timedelta(minutes=4), 3.0, {gps_id})
         assert r.direction == "approaching" and r.eta_minutes is not None
-        # Phone dies at +4 min; alice's keepalives continue. Bob has been silent longer
-        # than the span his rate was measured over (4 min): his rate counts as 0.
+        # Phone dies at +4 min; alice's keepalives continue. Bob's rate holds until he
+        # has been silent for GPS silence (10 min), then counts as 0.
         r = tick(t0 + timedelta(minutes=10), 3.0, {"person.alice"})
         assert coord._resync_holding[k] is False  # only 6 min silent: not yet stale
-        assert (r.direction, r.closing_speed_kmh, r.eta_minutes) == ("stationary", 0.0, None)
+        assert r.direction == "approaching"
         r = tick(t0 + timedelta(minutes=15), 3.0, {"person.alice"})
         assert coord._resync_holding[k] is True
+        assert (r.direction, r.closing_speed_kmh, r.eta_minutes) == ("stationary", 0.0, None)
         for minutes in (16.5, 60, 600):
             r = tick(t0 + timedelta(minutes=minutes), 3.0, {"person.alice"})
             assert r.direction == "stationary", minutes

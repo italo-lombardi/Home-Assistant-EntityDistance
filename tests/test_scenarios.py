@@ -52,6 +52,8 @@ def _make_coord(
     coord._fixes = {}
     coord._rejected = set()
     coord._resumed = set()
+    coord._silent = set()
+    coord._restored = {}
     coord.hass = MagicMock()
     coord.hass.states.get = MagicMock(side_effect=lambda eid: state_map.get(eid))
     coord.hass.states.async_all = MagicMock(

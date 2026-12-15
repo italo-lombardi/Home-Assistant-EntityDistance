@@ -342,4 +342,5 @@ class TestRestartStore:
         _arrive(coord, glitch, _s(130))  # its late write: the rejected position
         assert A not in coord._pending_updates  # taken as HA's re-write, not a report
         assert A in coord._rejected
+        assert coord._rejected[A][0] == _s(70)  # still the held fix at its own time
         assert [round(d) for d in _dists(coord, A)] == [1500]

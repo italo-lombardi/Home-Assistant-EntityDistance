@@ -228,16 +228,19 @@ class TestTeleport:
         assert A in coord._rejected
         assert (ps.direction, ps.closing_speed_kmh, ps.eta_minutes) == shown
 
-    async def test_rejected_fix_keeps_home_elevation(self):
-        coord = await _pair(max_speed_kmh=150.0)
+    @pytest.mark.parametrize("side", [A, B])
+    async def test_rejected_fix_keeps_home_elevation(self, side):
+        coord = _coord([A, B], resync_silence_s=0.0, max_speed_kmh=150.0)
+        other = B if side == A else A
+        _arrive(coord, _at(other, 0), T0)
         coord._max_vertical_accuracy_m = 100.0
         coord.hass.config.elevation = 50
         attrs = {"longitude": -0.1, "gps_accuracy": 10, "vertical_accuracy": 300}
         for sec, dist in ((0, 1000), (10, 200_000)):
-            _arrive(coord, State(A, "home", {**attrs, "latitude": 51.5 + dist * M}), _s(sec))
+            _arrive(coord, State(side, "home", {**attrs, "latitude": 51.5 + dist * M}), _s(sec))
             ps = (await _recalc(coord, _s(sec)))[K]
-        assert A in coord._rejected
-        assert ps.altitude_a_m == 50.0
+        assert side in coord._rejected
+        assert (ps.altitude_a_m if side == A else ps.altitude_b_m) == 50.0
 
     def test_pace_same_time_is_infinite(self):
         f = (T0, 53.3, -6.2, 10.0)

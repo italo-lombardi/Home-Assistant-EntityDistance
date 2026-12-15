@@ -548,6 +548,14 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             # set now, still rejects it.
             if held and self._max_speed_kmh > 0 and self._too_fast(fix, held):
                 self._rejected[e] = held
+            elif held:
+                # Max speed now accepts it: it is the device's latest fix (after a silence,
+                # the window starts again with it, as in _record_fix).
+                if 0 < self._resync_silence_s <= (held[0] - fix[0]).total_seconds():
+                    self._fixes[e] = [held]
+                    self._resumed.add(e)
+                else:
+                    self._fixes[e].append(held)
 
         now = dt_util.now()
         for ps in self._pair_states.values():

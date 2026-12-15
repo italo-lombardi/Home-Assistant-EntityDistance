@@ -97,7 +97,7 @@ def flight() -> None:
     _step("boarding — together", 65)
     # ~1450 km jump in one tick.
     _gps(A, 40.4168, -3.7038)  # Madrid
-    _step("in-flight fix (teleport) — expect speed_filter + grace hold", 65)
+    _step("in-flight fix (teleport) — expect it ignored, pair stays valid", 65)
     _gps(A, 40.4168, -3.7038)
     _step("landed — recovering", 65)
 

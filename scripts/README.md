@@ -29,7 +29,7 @@ Coordinates are generic (Dublin area) — no real user data. Re-runnable any tim
 **What to watch:**
 - `walk` / `drive` → `sensor.<pair>_direction` = `approaching`, distance shrinking,
   `binary_sensor.<pair>_in_proximity` turns on near the end.
-- `flight` → the in-flight fix should trip the speed filter (`last_error=speed_filter`);
-  with the grace window, sensors hold last value for a tick instead of flapping.
+- `flight` → the in-flight fix is over Max speed: it is ignored for that device (its last
+  accepted fix is used) and the pair stays valid; the landing fix is accepted.
 - `blip` → while the source is `unavailable`, distance / direction / in_proximity
   should **hold** their last value (grace), not go `unknown`.

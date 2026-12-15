@@ -266,3 +266,15 @@ class TestRestartStore:
         )
         await coord._async_load_state()
         assert coord._saved_fixes == {}
+
+    async def test_boot_rewrite_leaves_the_shown_speed_alone(self):
+        coord = _coord([A, B], resync_silence_s=1800.0, max_speed_kmh=1000.0)
+        _arrive(coord, _at(B, 0), _s(0))
+        await _fix(coord, A, 0, 1000)
+        await _fix(coord, A, 30, 1000)
+        await _fix(coord, B, 40, 0)
+        states = {A: coord.states[A], B: coord.states[B]}
+        coord = await _restart(coord, 60, states)
+        coord._pair_states[K].closing_speed_kmh = 0.0  # shown since the restart
+        ps = await _fix(coord, A, 70, 1000)  # HA's boot re-write
+        assert ps.closing_speed_kmh == 0.0

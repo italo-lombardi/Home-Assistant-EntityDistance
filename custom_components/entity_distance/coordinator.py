@@ -643,7 +643,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # Every valid arrival is a sample, a same-position re-send included.
         if is_valid_arrival and not rewrite and not entity_id.startswith("zone."):
             self._record_fix(entity_id, new_state, now)
-        self._pending_updates.add(entity_id)
+        # The re-write is not the device reporting: it leaves the shown motion alone.
+        if not rewrite:
+            self._pending_updates.add(entity_id)
         self.hass.async_create_task(self._debouncer.async_call())
 
     async def async_recalculate(self) -> None:

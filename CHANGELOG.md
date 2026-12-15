@@ -4,7 +4,7 @@
 
 ### Changed
 
-- **Direction:** worked out from each device's own recent movement (last 2 minutes, or its own gap for a tracker that reports less often), so a parked partner that keeps reporting no longer resets a moving one. One fix is enough to change direction.
+- **Direction:** worked out from each device's own recent movement (last 2 minutes, or its own gap for a tracker that reports less often), so a parked partner that keeps reporting no longer resets a moving one, and its GPS jitter no longer hides it. One fix is enough to change direction.
 - **Approach Speed:** shows the real speed (nothing subtracted); ETA follows it.
 - **Max speed:** a jump is checked against the same device's previous fix over the time it was silent. A rejected fix is ignored for that device only (its last accepted fix is used) instead of blanking the pair; the partner's updates still show. 0 = off, with no hidden limit.
 - **GPS silence:** when every device in a pair stops reporting, the pair shows Stationary, speed 0 and no ETA after the freeze.

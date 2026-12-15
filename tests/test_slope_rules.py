@@ -265,10 +265,23 @@ class TestRates:
             await _fix(coord, A, 10, 1000 - step_m)
             return await _fix(coord, B, 10, step_m)
 
-        # 3.4 m/s: above the root-sum-square 2.83, below the plain sum 4.
-        assert (await closing(17)).direction == "approaching"
-        # 2.4 m/s: above either line alone (2), below the root-sum-square 2.83.
-        assert (await closing(12)).direction == "stationary"
+        # 1.7 m/s each: under each side's own 2 m/s line, so neither side counts.
+        assert (await closing(17)).direction == "stationary"
+        # 3 m/s each: both count; 6 m/s is above the root-sum-square 2.83.
+        assert (await closing(30)).direction == "approaching"
+
+    async def test_parked_partner_noisy_burst_does_not_hide_mover(self):
+        """Live 2026-12-15: a parked partner's 4-fix burst (28 s, acc 20-70 m) hid the mover."""
+        coord = _coord([A, B], resync_silence_s=600.0)
+        _arrive(coord, _at(B, 0), _s(0))
+        await _fix(coord, A, 600, 3000)
+        await _fix(coord, A, 720, 2700)  # 2.5 m/s closing (9 km/h)
+        # B wakes after 700 s of silence: its list restarts with a jittery 28 s burst.
+        for sec, d, acc in ((700, 0, 24), (708, 10, 43), (714, -15, 21), (728, 20, 69)):
+            await _fix(coord, B, sec, d, acc=acc)
+        ps = await _fix(coord, A, 930, 2175)  # still 2.5 m/s; B silent, burst noise ~10 km/h
+        assert ps.direction == "approaching"
+        assert ps.closing_speed_kmh == pytest.approx(9.0, abs=0.2)
 
     async def test_window_alone_used_when_clearly_moving(self):
         # Prior fix 200 s back; the window's 2 fixes show 100 m / 10 s (10 m/s, line 2).

@@ -958,6 +958,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 # update leaves the shown values alone.
                 ps.closing_speed_kmh = ps.eta_minutes = None
             elif rates:
+                # A side counts only when its own rate clears its own noise line, so a
+                # parked partner's noisy burst adds neither rate nor noise to the mover's.
+                rates = [r for r in rates if abs(r[0]) >= r[1]]
                 rate = sum(r[0] for r in rates)
                 # Still: inside the GPS noise line, or slower than ETA_MIN_SPEED_KMH (1 km/h,
                 # under any walking pace: drift, not travel).

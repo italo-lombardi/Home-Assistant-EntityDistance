@@ -310,7 +310,7 @@ For each side, Entity Distance fits a straight line (least squares) through that
 - pair rate below 0 → **Approaching**
 - pair rate above 0 → **Diverging**
 
-The noise line per side is `max(15 m, 2 × mean GPS accuracy) / time span of its fixes`. The two sides are combined as root-sum-square, with a floor of 1 km/h. One fix is enough to change Direction; there is no extra confirmation step.
+The noise line per side is `max(15 m, 2 × mean GPS accuracy) / time span of its fixes`. A side counts only when its own rate clears its own noise line, so a parked partner's GPS jitter adds nothing. The counting sides are combined as root-sum-square, with a floor of 1 km/h. One fix is enough to change Direction; there is no extra confirmation step.
 
 - **Aging:** when either side sends an update, a side that has been silent longer than the time span of its own fixes counts as rate 0. A mover that parks and goes quiet stops counting as moving.
 - **Fix after a long silence:** a fix that arrives after its device sent no accepted fix for **GPS silence before freeze** starts that device's fix list again, and the device counts as rate 0 until its next fix. A rate across hours of silence (a flight, airplane mode) would be an average over the trip, not the motion now.

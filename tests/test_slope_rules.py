@@ -194,6 +194,18 @@ class TestTeleport:
         assert A in coord._rejected
         assert ps.altitude_a_m is None
 
+    async def test_gps_dropout_keeps_the_list_and_the_max_speed_check(self):
+        coord = await _pair(max_speed_kmh=150.0)
+        await _fix(coord, A, 0, 2000)
+        await _fix(coord, A, 30, 1500)
+        _arrive(coord, State(A, "not_home", {"source_type": "gps"}), _s(40))  # no position
+        assert len(coord._fixes[A]) == 2
+        ps = await _fix(coord, A, 45, 300_000)  # teleport right after the dropout
+        assert A in coord._rejected
+        ps = await _fix(coord, A, 60, 1250)
+        assert ps.direction == "approaching"
+        assert ps.closing_speed_kmh == pytest.approx(45, rel=0.02)  # slope over 0/30/60 s
+
     def test_pace_same_time_is_infinite(self):
         f = (T0, 53.3, -6.2, 10.0)
         assert _pace(f, f) == math.inf

@@ -117,6 +117,13 @@ def _find_zone_by_name(hass: HomeAssistant, name: str) -> State | None:
     return None
 
 
+def _saved_fix(v: list) -> tuple[datetime, float, float, float | None] | None:
+    """A stored [iso time, lat, lon, accuracy] fix; None when its time is unreadable."""
+    t = _parse_aware(v[0])
+    fix = (t, float(v[1]), float(v[2]), None if v[3] is None else float(v[3]))
+    return fix if t is not None else None
+
+
 def _pace(f0: tuple, f1: tuple) -> float:
     """Speed (m/s) needed from fix f0 to fix f1 ((time, lat, lon, accuracy) tuples)."""
     dt = (f1[0] - f0[0]).total_seconds()
@@ -455,9 +462,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # Position each entity had at setup (HA's restored pre-restart state): its first
         # arrival repeating it is HA's boot re-write, not a fix.
         self._restored: dict[str, tuple[float, float]] = {}
-        # Each GPS entity's last accepted fix and whether its latest fix was rejected,
-        # as saved before the restart (seeds the slope window at setup).
-        self._saved_fixes: dict[str, tuple[tuple[datetime, float, float, float | None], bool]] = {}
+        # Each GPS entity's last accepted fix and its held rejected fix (or None), as saved
+        # before the restart (seeds the slope window at setup).
+        self._saved_fixes: dict[str, tuple[tuple, tuple | None]] = {}
         self._store: Store = Store(hass, 1, f"{DOMAIN}_group_state_{entry.entry_id}")
 
     @property
@@ -526,9 +533,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             ]
             stamp = max(filter(None, stamps), default=None)
             if e in self._saved_fixes:
-                fix, rejected = self._saved_fixes[e]
+                fix, held = self._saved_fixes[e]
             elif known and stamp is not None:
-                fix, rejected = (stamp, *coords), False
+                fix, held = (stamp, *coords), None
             else:
                 if known:
                     self._restored[e] = coords[:2]
@@ -536,10 +543,10 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             self._fixes[e] = [fix]
             # A tracker not loaded yet writes its pre-restart position later: that write
             # is the re-write too.
-            self._restored[e] = coords[:2] if known else fix[1:3]
-            # Still rejected only if Max speed (as set now) still rejects it.
-            held = (stamp or fix[0], *coords) if known else None
-            if rejected and held and self._max_speed_kmh > 0 and self._too_fast(fix, held):
+            self._restored[e] = coords[:2] if known else (held or fix)[1:3]
+            # The saved rejected fix (at its own time) stays rejected only if Max speed, as
+            # set now, still rejects it.
+            if held and self._max_speed_kmh > 0 and self._too_fast(fix, held):
                 self._rejected[e] = held
 
         now = dt_util.now()
@@ -730,7 +737,10 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         """
         coords, fallback = _resolve_coords(state, self.hass)
         h = self._fixes.setdefault(entity_id, [])
-        if coords is None or fallback:
+        if coords is None:
+            # No position (a GPS dropout): not a fix; the list and any rejection stand.
+            return
+        if fallback:
             h.clear()
             self._rejected.pop(entity_id, None)
             self._resumed.discard(entity_id)
@@ -1045,7 +1055,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                 # zone-centre position): its motion is unknown, so speed/ETA are too;
                 # direction kept. A partner's update counts that side as rate 0 (one fix:
                 # not known to move), so a mover's rate still shows against it. A device that
-                # switched to its zone centre (fixed) against such a side: motion unknown too.
+                # at its zone centre (fixed) reporting against such a side: motion unknown too.
                 ps.closing_speed_kmh = ps.eta_minutes = None
             elif rates:
                 # A side counts only when its own rate clears its own noise line, so a
@@ -1492,7 +1502,11 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             }
         # Each GPS entity's last accepted fix (and whether its latest fix was rejected).
         payload["_fixes"] = {
-            e: [h[-1][0].isoformat(), *h[-1][1:], e in self._rejected]
+            e: [
+                h[-1][0].isoformat(),
+                *h[-1][1:],
+                [r[0].isoformat(), *r[1:]] if (r := self._rejected.get(e)) else None,
+            ]
             for e, h in self._fixes.items()
             if h
         }
@@ -1504,10 +1518,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             return
         for e, v in (stored.get("_fixes") or {}).items():
             try:
-                t = _parse_aware(v[0])
-                acc = None if v[3] is None else float(v[3])
-                if t is not None:
-                    self._saved_fixes[e] = ((t, float(v[1]), float(v[2]), acc), bool(v[4]))
+                fix = _saved_fix(v[:4])
+                if fix is not None:
+                    self._saved_fixes[e] = (fix, _saved_fix(v[4]) if v[4] else None)
             except (TypeError, ValueError, IndexError):
                 continue
         now_load = dt_util.now()

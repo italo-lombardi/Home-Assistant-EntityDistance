@@ -303,3 +303,28 @@ class TestRestartStore:
         assert [x[0] for x in coord._fixes[A]] == [_s(-7170)]
         ps = await _fix(coord, A, 400, 10000, key=KZ)
         assert (ps.direction, ps.closing_speed_kmh) == ("stationary", 0.0)
+
+    async def test_old_store_tracker_missing_at_setup(self):
+        """Store from before 0.5.2 (no saved fix), tracker not loaded yet: no seed, no crash."""
+        coord = _coord([A, Z], resync_silence_s=1800.0)
+        coord.states[Z] = _zone()
+        _restored(coord, A, -60)
+        await _setup(coord, 0)
+        assert A not in coord._fixes and A not in coord._restored
+        await _fix(coord, A, 40, 20000, key=KZ)  # its first write: a normal fix
+        assert [x[0] for x in coord._fixes[A]] == [_s(40)]
+
+    async def test_rejection_kept_across_two_restarts(self):
+        """The held fix is rechecked at its own time, not at the (re-write-moved) Last Update."""
+        coord = _coord([A, B], resync_silence_s=1800.0, max_speed_kmh=150.0)
+        _arrive(coord, _at(B, 0), _s(0))
+        await _fix(coord, A, 0, 2000)
+        await _fix(coord, A, 60, 1500)
+        await _fix(coord, A, 70, 6500)  # 5 km in 10 s: rejected
+        states = {A: coord.states[A], B: coord.states[B]}
+        coord = await _restart(coord, 1000, states)
+        await _fix(coord, A, 1010, 6500)  # boot re-write of the glitch
+        coord = await _restart(coord, 1100, states)
+        assert A in coord._rejected
+        ps = (await _recalc(coord, _s(1100)))[K]
+        assert ps.distance_m == pytest.approx(1500, abs=2)

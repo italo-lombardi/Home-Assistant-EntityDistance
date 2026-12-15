@@ -117,6 +117,12 @@ def _find_zone_by_name(hass: HomeAssistant, name: str) -> State | None:
     return None
 
 
+def _pace(f0: tuple, f1: tuple) -> float:
+    """Speed (m/s) needed from fix f0 to fix f1 ((time, lat, lon, accuracy) tuples)."""
+    dt = (f1[0] - f0[0]).total_seconds()
+    return (ha_distance(f0[1], f0[2], f1[1], f1[2]) or 0.0) / dt if dt > 0 else math.inf
+
+
 def _resolve_coords(
     state: State, hass: HomeAssistant
 ) -> tuple[tuple[float, float, float | None], bool] | tuple[None, bool]:
@@ -439,9 +445,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
 
         self._pending_updates: set[str] = set()
         # Per-entity real fixes (arrival time, lat, lon, accuracy) for the slope window,
-        # and entities whose latest fix broke Max speed. Transient.
+        # and entities whose latest fix broke Max speed (that fix, held). Transient.
         self._fixes: dict[str, list[tuple[datetime, float, float, float | None]]] = {}
-        self._rejected: set[str] = set()
+        self._rejected: dict[str, tuple[datetime, float, float, float | None]] = {}
         # Entities whose window restarted after a silence (single fix counts as rate 0).
         self._resumed: set[str] = set()
         # GPS sides silent for resync_silence_s at the last recalculation (rate 0).
@@ -705,30 +711,45 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         h = self._fixes.setdefault(entity_id, [])
         if coords is None or fallback:
             h.clear()
-            self._rejected.discard(entity_id)
+            self._rejected.pop(entity_id, None)
             self._resumed.discard(entity_id)
             return
         lat, lon, acc = coords
         if acc is not None and 0 < self._max_accuracy_m < acc:
             # The latest fix is this one (the pair shows invalid), not a rejected one.
-            self._rejected.discard(entity_id)
+            self._rejected.pop(entity_id, None)
             return
+        fix = (now, lat, lon, acc)
+        held = self._rejected.pop(entity_id, None)
         if h and self._max_speed_kmh > 0:
-            t0, lat0, lon0, acc0 = h[-1]
-            jump = ha_distance(lat0, lon0, lat, lon)
-            allowed = self._max_speed_kmh / 3.6 * (now - t0).total_seconds()
-            if jump is not None and jump - (acc0 or 0.0) - (acc or 0.0) > allowed:
-                self._rejected.add(entity_id)
+            # The fix after a rejected one decides which of the two was wrong: when it is
+            # nearer (in speed) to the rejected fix, and that fix is plausible from the one
+            # before the last accepted fix, the last accepted fix was the bad one (e.g. a
+            # stale low-accuracy fix): the rejected fix takes its place.
+            if (
+                held
+                and len(h) > 1
+                and _pace(held, fix) < _pace(h[-1], fix)
+                and not self._too_fast(h[-2], held)
+            ):
+                h[-1] = held
+            if self._too_fast(h[-1], fix):
+                self._rejected[entity_id] = fix
                 return
-        self._rejected.discard(entity_id)
         self._resumed.discard(entity_id)
         if h and 0 < self._resync_silence_s <= (now - h[-1][0]).total_seconds():
             h.clear()
             self._resumed.add(entity_id)
-        h.append((now, lat, lon, acc))
+        h.append(fix)
         # Keep the last SLOPE_WINDOW_S of fixes plus the one just before them.
         while len(h) > 2 and (now - h[1][0]).total_seconds() > SLOPE_WINDOW_S:
             h.pop(0)
+
+    def _too_fast(self, f0: tuple, f1: tuple) -> bool:
+        """f0 -> f1 is further than Max speed allows, beyond both GPS accuracies."""
+        jump = ha_distance(f0[1], f0[2], f1[1], f1[2])
+        allowed = self._max_speed_kmh / 3.6 * (f1[0] - f0[0]).total_seconds()
+        return jump is not None and jump - (f0[3] or 0.0) - (f1[3] or 0.0) > allowed
 
     def _is_silent(self, entity_id: str, now: datetime) -> bool:
         """No fix for GPS silence + freeze (silence 0 = off): no longer known to move."""

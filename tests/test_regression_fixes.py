@@ -44,7 +44,7 @@ def _make_coordinator(
 
     coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
     coord._fixes = {}
-    coord._rejected = set()
+    coord._rejected = {}
     coord._resumed = set()
     coord._silent = set()
     coord._restored = {}
@@ -329,7 +329,7 @@ class TestProximityRestartGap:
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
         coord._fixes = {}
-        coord._rejected = set()
+        coord._rejected = {}
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
@@ -371,7 +371,7 @@ class TestProximityRestartGap:
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
         coord._fixes = {}
-        coord._rejected = set()
+        coord._rejected = {}
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
@@ -1020,7 +1020,7 @@ class TestPrevCalcTimePersistence:
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
         coord._fixes = {}
-        coord._rejected = set()
+        coord._rejected = {}
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
@@ -1575,7 +1575,7 @@ class TestResyncHoldFlushesProximity:
             lu_a, lu_b = _NOW - timedelta(seconds=10), None
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
         coord._fixes = {}
-        coord._rejected = set()
+        coord._rejected = {}
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
@@ -1803,7 +1803,7 @@ class TestLoadStateLastBucketCredit:
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
         coord._fixes = {}
-        coord._rejected = set()
+        coord._rejected = {}
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
@@ -2010,7 +2010,7 @@ class TestReg1PrevCalcTimeAnchor:
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
         coord._fixes = {}
-        coord._rejected = set()
+        coord._rejected = {}
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}

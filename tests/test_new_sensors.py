@@ -164,7 +164,7 @@ class TestPersistence:
 
         coordinator = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
         coordinator._fixes = {}
-        coordinator._rejected = set()
+        coordinator._rejected = {}
         coordinator._resumed = set()
         coordinator._silent = set()
         coordinator._restored = {}

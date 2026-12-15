@@ -434,7 +434,7 @@ class TestIsReliable:
 
         coordinator = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
         coordinator._fixes = {}
-        coordinator._rejected = set()
+        coordinator._rejected = {}
         coordinator._resumed = set()
         coordinator._silent = set()
         coordinator._restored = {}
@@ -573,7 +573,7 @@ def _make_calc_pair_coordinator(
 
     coordinator = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
     coordinator._fixes = {}
-    coordinator._rejected = set()
+    coordinator._rejected = {}
     coordinator._resumed = set()
     coordinator._silent = set()
     coordinator._restored = {}
@@ -1239,7 +1239,7 @@ class TestCoordinatorProperties:
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
         coord._fixes = {}
-        coord._rejected = set()
+        coord._rejected = {}
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
@@ -1857,7 +1857,7 @@ class TestCoordinatorAsyncRecalculate:
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
         coord._fixes = {}
-        coord._rejected = set()
+        coord._rejected = {}
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
@@ -1898,7 +1898,7 @@ class TestCoordinatorAsyncRecalculate:
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
         coord._fixes = {}
-        coord._rejected = set()
+        coord._rejected = {}
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
@@ -1947,7 +1947,7 @@ class TestCoordinatorAsyncUpdateData:
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
         coord._fixes = {}
-        coord._rejected = set()
+        coord._rejected = {}
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
@@ -1994,7 +1994,7 @@ class TestCoordinatorLoadState:
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
         coord._fixes = {}
-        coord._rejected = set()
+        coord._rejected = {}
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
@@ -2287,7 +2287,7 @@ class TestIsWithinGrace:
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
         coord._fixes = {}
-        coord._rejected = set()
+        coord._rejected = {}
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
@@ -2543,7 +2543,7 @@ class TestGraceWindowConfig:
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
         coord._fixes = {}
-        coord._rejected = set()
+        coord._rejected = {}
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
@@ -3428,7 +3428,7 @@ class TestResetProximityDuration:
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
         coord._fixes = {}
-        coord._rejected = set()
+        coord._rejected = {}
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}

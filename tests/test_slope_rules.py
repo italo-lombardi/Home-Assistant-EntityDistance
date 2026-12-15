@@ -7,11 +7,13 @@ A side's rate is the least-squares slope of its distance to the other side; zone
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import math
 from unittest.mock import patch
 
 from homeassistant.core import State
 import pytest
 
+from custom_components.entity_distance.coordinator import _pace
 from custom_components.entity_distance.models import pair_key
 from tests.test_zone_nonfix_writes import _arrive, _coord, _person, _recalc, _zone
 
@@ -41,6 +43,11 @@ async def _pair(**opts):
     coord = _coord([A, B], **{"resync_silence_s": 0.0, **opts})
     _arrive(coord, _at(B, 0), T0)
     return coord
+
+
+def _dists(coord, entity):
+    """Distances (m) north of 51.5 N of the entity's kept fixes."""
+    return [(f[1] - 51.5) / M for f in coord._fixes[entity]]
 
 
 async def _fix(coord, entity, sec, dist_m, acc=10, key=K):
@@ -120,6 +127,42 @@ class TestTeleport:
         assert A not in coord._rejected
         await _fix(coord, A, 20, 1300, acc=60)  # 400 m > 320 m
         assert A in coord._rejected
+
+    async def test_bad_fix_does_not_get_the_good_one_rejected(self):
+        """Dercy 2026-12-15 19:22: a stale acc-100 fix, then the real one 1.4 s later."""
+        coord = await _pair(max_speed_kmh=1000.0)
+        await _fix(coord, A, 0, 184, acc=21)
+        await _fix(coord, A, 180.42, 81, acc=100)  # stale
+        await _fix(coord, A, 181.79, 733, acc=52)  # real, too far from the stale one
+        assert A in coord._rejected
+        ps = await _fix(coord, A, 253.0, 1392, acc=48)  # nearer to the rejected fix
+        assert A not in coord._rejected
+        assert [round(d) for d in _dists(coord, A)] == [184, 733, 1392]
+        assert ps.direction == "diverging"
+        assert ps.closing_speed_kmh == pytest.approx(33.3, abs=1)
+
+    async def test_glitch_stays_rejected_when_next_fix_agrees_with_the_last(self):
+        coord = await _pair(max_speed_kmh=1000.0)
+        await _fix(coord, A, 0, 2000)
+        await _fix(coord, A, 60, 1990)
+        await _fix(coord, A, 61, 1340)  # glitch: 650 m in 1 s
+        assert A in coord._rejected
+        await _fix(coord, A, 70, 1985)
+        assert A not in coord._rejected
+        assert [round(d) for d in _dists(coord, A)] == [2000, 1990, 1985]
+
+    async def test_rejected_fix_needs_max_speed_from_the_fix_before(self):
+        coord = await _pair(max_speed_kmh=150.0)
+        await _fix(coord, A, 0, 2000)
+        await _fix(coord, A, 10, 2000)
+        await _fix(coord, A, 20, 100_000)
+        await _fix(coord, A, 30, 100_000)  # agrees with the rejected fix, still impossible
+        assert A in coord._rejected
+        assert [round(d) for d in _dists(coord, A)] == [2000, 2000]
+
+    def test_pace_same_time_is_infinite(self):
+        f = (T0, 53.3, -6.2, 10.0)
+        assert _pace(f, f) == math.inf
 
     async def test_max_speed_0_is_off(self):
         coord = await _pair(max_speed_kmh=0.0)

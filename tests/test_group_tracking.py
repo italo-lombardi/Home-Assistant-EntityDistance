@@ -151,7 +151,7 @@ def _make_coordinator(
 
     coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
     coord._fixes = {}
-    coord._rejected = set()
+    coord._rejected = {}
     coord._resumed = set()
     coord._silent = set()
     coord._restored = {}

@@ -160,6 +160,27 @@ class TestTeleport:
         assert A in coord._rejected
         assert [round(d) for d in _dists(coord, A)] == [2000, 2000]
 
+    async def test_impossible_next_fix_does_not_promote_a_glitch(self):
+        coord = await _pair(max_speed_kmh=150.0)
+        await _fix(coord, A, 0, 2000)
+        await _fix(coord, A, 60, 1990)
+        await _fix(coord, A, 61, 1340)  # glitch 1: 650 m in 1 s
+        ps = await _fix(coord, A, 70, 700)  # glitch 2: impossible from glitch 1 too
+        assert A in coord._rejected
+        assert [round(d) for d in _dists(coord, A)] == [2000, 1990]
+        assert ps.direction == "stationary"
+
+    async def test_rejected_fix_leaves_gps_extras_alone(self):
+        coord = await _pair(max_speed_kmh=1000.0)
+        attrs = {"longitude": -0.1, "gps_accuracy": 10, "vertical_accuracy": 5}
+        for sec, dist, alt, course in ((0, 1000, 100, 90), (65, 1_000_000, 9000, 270)):
+            pos = {"latitude": 51.5 + dist * M, "altitude": alt, "course": course}
+            _arrive(coord, State(A, "not_home", {**attrs, **pos}), _s(sec))
+            ps = (await _recalc(coord, _s(sec)))[K]
+        assert A in coord._rejected
+        assert (ps.altitude_a_m, ps.vertical_accuracy_a_m) == (100.0, 5.0)
+        assert ps.heading_a_deg == 90
+
     def test_pace_same_time_is_infinite(self):
         f = (T0, 53.3, -6.2, 10.0)
         assert _pace(f, f) == math.inf

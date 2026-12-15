@@ -18,7 +18,7 @@ export HA_TOKEN=<long-lived access token>
 
 python3 scripts/simulate_movement.py walk     # converge on foot
 python3 scripts/simulate_movement.py drive    # fast approach then park
-python3 scripts/simulate_movement.py flight   # teleport → speed filter + grace
+python3 scripts/simulate_movement.py flight   # teleport → Max speed check
 python3 scripts/simulate_movement.py blip      # brief signal loss → grace hold
 python3 scripts/simulate_movement.py all
 ```
@@ -30,6 +30,8 @@ Coordinates are generic (Dublin area) — no real user data. Re-runnable any tim
 - `walk` / `drive` → `sensor.<pair>_direction` = `approaching`, distance shrinking,
   `binary_sensor.<pair>_in_proximity` turns on near the end.
 - `flight` → the in-flight fix is over Max speed: it is ignored for that device (its last
-  accepted fix is used) and the pair stays valid; the landing fix is accepted.
+  accepted fix is used) and the pair stays valid. A fix at the far position is accepted only
+  once Max speed x the time since the last accepted fix covers the jump (~1450 km at
+  1000 km/h: about 87 min); the re-send 65 s later is still rejected.
 - `blip` → while the source is `unavailable`, distance / direction / in_proximity
   should **hold** their last value (grace), not go `unknown`.

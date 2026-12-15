@@ -6,7 +6,7 @@
 
 - **Direction:** worked out from each device's own recent movement (last 2 minutes, or its own gap for a tracker that reports less often), so a parked partner that keeps reporting no longer resets a moving one, and its GPS jitter no longer hides it. Once a device has a rate, one new fix is enough to change direction.
 - **Approach Speed:** shows the real speed (nothing subtracted); ETA follows it.
-- **Max speed:** a jump is checked against the same device's previous fix over the time it was silent. A rejected fix is ignored for that device only (its last accepted fix is used) instead of blanking the pair; the partner's updates still show. The fix after a rejected one decides which of the two was wrong: when it needs less speed from the rejected fix than from the last accepted one, and the rejected fix is within Max speed of the fix before that, the last accepted fix was the bad one (e.g. a stale low-accuracy fix) and the rejected fix replaces it. 0 = off, with no hidden limit.
+- **Max speed:** a jump is checked against the same device's previous fix over the time it was silent. A rejected fix is ignored for that device only (its last accepted fix is used) instead of blanking the pair; the partner's updates still show. The fix after a rejected one decides which of the two was wrong: when it needs less speed from the rejected fix than from the last accepted one, and the rejected fix is within Max speed of the fix before that, the last accepted fix was the bad one (e.g. a stale low-accuracy fix) and the rejected fix replaces it. A rejected fix no longer changes altitude, GPS speed or heading. 0 = off, with no hidden limit.
 - **GPS silence:** a device with no fix for GPS silence + freeze counts as stopped; until then its last movement is kept (a parked, silent phone shows it up to that time, e.g. 30 min at 1800 s / 0 s), so a moving phone is never hidden. When every device in a pair stops reporting, the pair shows Stationary, speed 0 and no ETA after the freeze. A tracker that reports less often than the GPS silence time (default 600 s) shows Stationary: raise the setting above its update gap (1800 s for iPhones).
 - Clearer help for Max speed, grace window, GPS silence and freeze duration, in all languages.
 
@@ -14,7 +14,7 @@
 
 - **After a flight:** the pair no longer stays blank; the landing fix is accepted. A fix after a device's long silence (GPS silence setting) starts its movement again, so a landing no longer shows the flight's average speed with a near-zero ETA.
 - **Freeze:** today's zone and proximity time keep counting during the proximity freeze, also across midnight.
-- **Restart:** Approach Speed and ETA are not restored as live values; they stay unknown until a device's second fix after the restart, instead of a speed averaged since before the restart. HA re-sending a device's old position at boot no longer counts as a fresh fix (it gave a speed over seconds). A zone occupancy change no longer blanks a shown speed.
+- **Restart:** Approach Speed and ETA are not restored as live values. Each device's last accepted fix is saved, so its first real fix after the restart gives a speed over the real time since that fix (or counts as stopped after GPS silence), not over seconds. HA re-sending a device's old position at boot no longer counts as a fresh fix (after two restarts in a row a returning device got a speed averaged across both). A position rejected by Max speed stays rejected across a restart. A zone occupancy change no longer blanks a shown speed.
 
 ## [0.5.1] - 2026-12-11
 

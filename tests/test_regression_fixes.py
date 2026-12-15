@@ -48,6 +48,7 @@ def _make_coordinator(
     coord._resumed = set()
     coord._silent = set()
     coord._restored = {}
+    coord._saved_fixes = {}
     coord.hass = MagicMock()
     coord._entry = MagicMock()
     coord._entities = ["person.alice", "person.bob"]
@@ -333,6 +334,7 @@ class TestProximityRestartGap:
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
+        coord._saved_fixes = {}
         coord._pair_states = {
             pair_key("person.alice", "person.bob"): _fresh_pair(),
         }
@@ -375,6 +377,7 @@ class TestProximityRestartGap:
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
+        coord._saved_fixes = {}
         coord._pair_states = {
             pair_key("person.alice", "person.bob"): _fresh_pair(),
         }
@@ -1024,6 +1027,7 @@ class TestPrevCalcTimePersistence:
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
+        coord._saved_fixes = {}
         coord._pair_states = {
             pair_key("person.alice", "person.bob"): _fresh_pair(),
         }
@@ -1579,6 +1583,7 @@ class TestResyncHoldFlushesProximity:
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
+        coord._saved_fixes = {}
         coord.hass = MagicMock()
         coord.hass.states.get = MagicMock(side_effect=get)
         coord._entities = entities
@@ -1807,6 +1812,7 @@ class TestLoadStateLastBucketCredit:
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
+        coord._saved_fixes = {}
         coord._pair_states = {
             pair_key("person.alice", "person.bob"): _fresh_pair(),
         }
@@ -2014,6 +2020,7 @@ class TestReg1PrevCalcTimeAnchor:
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
+        coord._saved_fixes = {}
         coord._pair_states = {pair_key("person.alice", "person.bob"): _fresh_pair()}
 
         # proximity_since = 10:00, prev_calc_time = 11:30. The committed duration never

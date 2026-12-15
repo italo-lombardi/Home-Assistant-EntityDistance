@@ -168,6 +168,7 @@ class TestPersistence:
         coordinator._resumed = set()
         coordinator._silent = set()
         coordinator._restored = {}
+        coordinator._saved_fixes = {}
         coordinator.hass = hass
         coordinator._entry = entry
         coordinator._entities = ["person.alice", "person.bob"]

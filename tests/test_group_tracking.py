@@ -155,6 +155,7 @@ def _make_coordinator(
     coord._resumed = set()
     coord._silent = set()
     coord._restored = {}
+    coord._saved_fixes = {}
     coord.hass = MagicMock()
     coord._entry = MagicMock()
     coord._entities = ["person.alice", "person.bob"]

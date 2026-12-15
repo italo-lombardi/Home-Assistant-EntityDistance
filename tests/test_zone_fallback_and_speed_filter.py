@@ -73,6 +73,7 @@ def _make_coord_coordinator(
     coord._resumed = set()
     coord._silent = set()
     coord._restored = {}
+    coord._saved_fixes = {}
     coord._entities = entities
     coord._entry_threshold_m = entry_threshold_m
     coord._exit_threshold_m = exit_threshold_m

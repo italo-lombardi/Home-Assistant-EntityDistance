@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -174,7 +174,7 @@ class TestBootRewrite:
         await _fix(coord, A, 40, 900)  # a new position first
         assert A not in coord._restored
         await _fix(coord, A, 70, 1000)  # back at the restored position: a real fix
-        assert [x[0] for x in coord._fixes[A]] == [_s(40), _s(70)]
+        assert [x[0] for x in coord._fixes[A]] == [_s(-60), _s(40), _s(70)]
 
     async def test_zone_and_scanner_positions_are_not_kept(self):
         coord = _coord([A, Z], resync_silence_s=1800.0)
@@ -188,3 +188,81 @@ class TestBootRewrite:
         coord.states[B] = _at(B, 0)  # A's integration not loaded yet
         await _setup(coord, 0)
         assert set(coord._restored) == {B}
+
+
+# ---------------------------------------------------------------------------
+# Restart through the real store: last accepted fix and Max speed rejection kept
+# ---------------------------------------------------------------------------
+
+
+async def _restart(old, sec, states):
+    """Save `old` through the real store payload, then set up a new coordinator from it."""
+    old.hass.is_stopping = False
+    old._unloaded = False
+    old._store = MagicMock(async_save=AsyncMock())
+    with patch(f"{_CO}.dt_util.now", return_value=_s(sec)):
+        await type(old)._async_save_state(old)
+    payload = old._store.async_save.call_args.args[0]
+    new = _coord(list(old._entities), resync_silence_s=old._resync_silence_s)
+    new._max_speed_kmh = old._max_speed_kmh
+    new.states.update(states)
+    new._store = MagicMock(async_load=AsyncMock(return_value=payload))
+    with (
+        patch.object(new, "_async_save_state", new=AsyncMock()),
+        patch(f"{_CO}.Debouncer"),
+        patch(f"{_CO}.async_track_state_change_event"),
+        patch(f"{_CO}.async_track_time_interval"),
+        patch(f"{_CO}.dt_util.now", return_value=_s(sec)),
+    ):
+        await new.async_setup()
+    return new
+
+
+class TestRestartStore:
+    async def test_two_restarts_keep_the_real_last_fix_time(self):
+        """Offline phone across two restarts: its return is after a silence (no flight rate)."""
+        coord = _coord([A, Z], resync_silence_s=1800.0, max_speed_kmh=1000.0)
+        coord.states[Z] = _zone()
+        await _fix(coord, A, -7200, 20000, key=KZ)
+        await _fix(coord, A, -7170, 20000, key=KZ)
+        states = {A: coord.states[A], Z: coord.states[Z]}
+        coord = await _restart(coord, 0, states)
+        await _fix(coord, A, 40, 20000, key=KZ)  # boot re-write
+        coord = await _restart(coord, 300, states)
+        assert [x[0] for x in coord._fixes[A]] == [_s(-7170)]
+        await _fix(coord, A, 340, 20000, key=KZ)  # boot re-write again
+        ps = await _fix(coord, A, 400, 10000, key=KZ)  # back online, 10 km nearer
+        assert (ps.direction, ps.closing_speed_kmh) == ("stationary", 0.0)
+
+    async def test_rejected_fix_stays_rejected_across_a_restart(self):
+        coord = _coord([A, B], resync_silence_s=1800.0, max_speed_kmh=150.0)
+        _arrive(coord, _at(B, 0), _s(0))
+        await _fix(coord, A, 0, 2000)
+        await _fix(coord, A, 60, 1500)
+        await _fix(coord, A, 70, 100_000)  # glitch, rejected
+        assert A in coord._rejected
+        coord = await _restart(coord, 100, {A: coord.states[A], B: coord.states[B]})
+        assert A in coord._rejected
+        assert [round(x[0].timestamp() - _s(0).timestamp()) for x in coord._fixes[A]] == [60]
+        ps = (await _recalc(coord, _s(100)))[K]
+        assert ps.distance_m == pytest.approx(1500, abs=2)  # not the glitch
+        await _fix(coord, A, 110, 100_000)  # boot re-write of the glitch: not a fix
+        ps = await _fix(coord, A, 140, 1450)  # real fixes go on
+        assert A not in coord._rejected
+        assert ps.distance_m == pytest.approx(1450, abs=2)
+
+    async def test_corrupt_saved_fixes_are_skipped(self):
+        coord = _coord([A, B], resync_silence_s=1800.0)
+        coord._store = MagicMock(
+            async_load=AsyncMock(
+                return_value={
+                    "_fixes": {
+                        A: ["bad"],
+                        B: [None, 1, 2, 3, False],
+                        "x": ["2026-12-15T12:00:00+00:00", "n", 0, None, 0],
+                    }
+                }
+            )
+        )
+        await coord._async_load_state()
+        assert coord._saved_fixes == {}

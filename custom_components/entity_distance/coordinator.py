@@ -452,9 +452,12 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         self._resumed: set[str] = set()
         # GPS sides silent for resync_silence_s at the last recalculation (rate 0).
         self._silent: set[str] = set()
-        # Position each entity had at setup (HA's restored pre-restart state) and the
-        # device's last real update before the restart (from the store; None if unknown).
-        self._restored: dict[str, tuple[tuple[float, float], datetime | None]] = {}
+        # Position each entity had at setup (HA's restored pre-restart state): its first
+        # arrival repeating it is HA's boot re-write, not a fix.
+        self._restored: dict[str, tuple[float, float]] = {}
+        # Each GPS entity's last accepted fix and whether its latest fix was rejected,
+        # as saved before the restart (seeds the slope window at setup).
+        self._saved_fixes: dict[str, tuple[tuple[datetime, float, float, float | None], bool]] = {}
         self._store: Store = Store(hass, 1, f"{DOMAIN}_group_state_{entry.entry_id}")
 
     @property
@@ -506,18 +509,31 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
 
     async def async_setup(self) -> None:
         await self._async_load_state()
-        # At boot HA writes each tracker's pre-restart position once more: that position
-        # was measured before the restart, so it is stamped at the device's last update
-        # then, not at its arrival (else the first real fix gives a rate over seconds).
+        # Each GPS device's window starts from its last accepted fix before the restart, at
+        # its real time (else the first real fix gives a rate over seconds). Older stores:
+        # HA's restored position at the device's last update. At boot HA writes that
+        # position once more; that re-write is not a fix. A position Max speed had
+        # rejected stays rejected (it is not shown and is not the baseline).
         for e in self._entities:
             st = self.hass.states.get(e)
             coords, fallback = _resolve_coords(st, self.hass) if st else (None, True)
-            if coords is not None and not fallback and not e.startswith("zone."):
-                stamps = [
-                    ps.restored_update_a if ps.entity_a_id == e else ps.restored_update_b
-                    for ps in (self._pair_states[k] for k in self._entity_to_pairs[e])
-                ]
-                self._restored[e] = coords[:2], max(filter(None, stamps), default=None)
+            if coords is None or fallback or e.startswith("zone."):
+                continue
+            self._restored[e] = coords[:2]
+            stamps = [
+                ps.restored_update_a if ps.entity_a_id == e else ps.restored_update_b
+                for ps in (self._pair_states[k] for k in self._entity_to_pairs[e])
+            ]
+            stamp = max(filter(None, stamps), default=None)
+            if e in self._saved_fixes:
+                fix, rejected = self._saved_fixes[e]
+            elif stamp is not None:
+                fix, rejected = (stamp, *coords), False
+            else:
+                continue
+            self._fixes[e] = [fix]
+            if rejected and coords[:2] != fix[1:3]:
+                self._rejected[e] = (stamp or fix[0], *coords)
 
         now = dt_util.now()
         for ps in self._pair_states.values():
@@ -603,6 +619,9 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         )
         if zone_attr_only:
             is_valid_arrival = False
+        # HA's boot re-write of the restored position: an update (Last Update moves), but
+        # not a new fix (the saved last fix already stands for it).
+        rewrite = self._is_boot_rewrite(entity_id, new_state) if is_valid_arrival else False
         # Mark last_update and bump update counter for all pairs involving this
         # entity (O(1) via reverse index). Counters track valid raw arrivals,
         # decoupled from the calc-pair hold/skip logic — so users see
@@ -622,7 +641,7 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     ps.updates_b.append(now)
                     count_in_window(ps.updates_b, now, self._updates_window_s)
         # Every valid arrival is a sample, a same-position re-send included.
-        if is_valid_arrival and not entity_id.startswith("zone."):
+        if is_valid_arrival and not rewrite and not entity_id.startswith("zone."):
             self._record_fix(entity_id, new_state, now)
         self._pending_updates.add(entity_id)
         self.hass.async_create_task(self._debouncer.async_call())
@@ -701,13 +720,6 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         a rate across that gap is an average over hours (a flight), not its motion now.
         """
         coords, fallback = _resolve_coords(state, self.hass)
-        # The first arrival repeating the restored position is HA's boot re-write: a fix
-        # from before the restart (not one at all when its time is unknown).
-        restored = self._restored.pop(entity_id, None)
-        if restored and coords is not None and not fallback and coords[:2] == restored[0]:
-            if restored[1] is None:
-                return
-            now = restored[1]
         h = self._fixes.setdefault(entity_id, [])
         if coords is None or fallback:
             h.clear()
@@ -723,14 +735,16 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         held = self._rejected.pop(entity_id, None)
         if h and self._max_speed_kmh > 0:
             # The fix after a rejected one decides which of the two was wrong: when it is
-            # nearer (in speed) to the rejected fix, and that fix is plausible from the one
-            # before the last accepted fix, the last accepted fix was the bad one (e.g. a
+            # nearer (in speed) to the rejected fix, that fix is plausible from the one
+            # before the last accepted fix, and this fix is plausible from it, the last
+            # accepted fix was the bad one (e.g. a
             # stale low-accuracy fix): the rejected fix takes its place.
             if (
                 held
                 and len(h) > 1
                 and _pace(held, fix) < _pace(h[-1], fix)
                 and not self._too_fast(h[-2], held)
+                and not self._too_fast(held, fix)
             ):
                 h[-1] = held
             if self._too_fast(h[-1], fix):
@@ -744,6 +758,14 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # Keep the last SLOPE_WINDOW_S of fixes plus the one just before them.
         while len(h) > 2 and (now - h[1][0]).total_seconds() > SLOPE_WINDOW_S:
             h.pop(0)
+
+    def _is_boot_rewrite(self, entity_id: str, state: State) -> bool:
+        """The entity's first arrival after setup repeats its restored position."""
+        restored = self._restored.pop(entity_id, None)
+        if restored is None:
+            return False
+        coords, fallback = _resolve_coords(state, self.hass)
+        return coords is not None and not fallback and coords[:2] == restored
 
     def _too_fast(self, f0: tuple, f1: tuple) -> bool:
         """f0 -> f1 is further than Max speed allows, beyond both GPS accuracies."""
@@ -1007,8 +1029,8 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
             if any(r is None and e in pending for e, r in sides):
                 # A GPS side reporting with no rate yet (first fix since restart or since a
                 # zone-centre position): its motion is unknown, so speed/ETA are too;
-                # direction kept. Only the reporting side counts: a zone's occupancy
-                # update leaves the shown values alone.
+                # direction kept. A partner's update counts that side as rate 0 (one fix:
+                # not known to move), so a mover's rate still shows against it.
                 ps.closing_speed_kmh = ps.eta_minutes = None
             elif rates:
                 # A side counts only when its own rate clears its own noise line, so a
@@ -1055,9 +1077,11 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         # person entity (which strips these fields).
         src_a = _resolve_gps_source(state_a, self.hass)
         src_b = _resolve_gps_source(state_b, self.hass)
+        # A fix rejected by Max speed changes nothing: that side's GPS extras stay.
+        rej_a, rej_b = entity_a in self._rejected, entity_b in self._rejected
 
-        alt_a = _extract_altitude(src_a)
-        alt_b = _extract_altitude(src_b)
+        alt_a = ps.altitude_a_m if rej_a else _extract_altitude(src_a)
+        alt_b = ps.altitude_b_m if rej_b else _extract_altitude(src_b)
         home_a = alt_a is None and (state_a.state == "home" or _is_home_zone(state_a))
         home_b = alt_b is None and (state_b.state == "home" or _is_home_zone(state_b))
         if home_a or home_b:
@@ -1069,8 +1093,8 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                         alt_a = home_elev
                     if home_b:
                         alt_b = home_elev
-        vacc_a = _extract_vertical_accuracy(src_a)
-        vacc_b = _extract_vertical_accuracy(src_b)
+        vacc_a = ps.vertical_accuracy_a_m if rej_a else _extract_vertical_accuracy(src_a)
+        vacc_b = ps.vertical_accuracy_b_m if rej_b else _extract_vertical_accuracy(src_b)
         if self._max_vertical_accuracy_m > 0:
             if vacc_a is not None and vacc_a > self._max_vertical_accuracy_m and not home_a:
                 _LOGGER.debug(
@@ -1092,14 +1116,16 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
         ps.altitude_b_m = alt_b
         ps.altitude_delta_m = (alt_b - alt_a) if (alt_a is not None and alt_b is not None) else None
 
-        ps.speed_a_kmh = self._speed_kmh(
-            src_a, ps.speed_det_a, None if is_zone_a else (lat_a, lon_a, acc_a), now
-        )
-        ps.speed_b_kmh = self._speed_kmh(
-            src_b, ps.speed_det_b, None if is_zone_b else (lat_b, lon_b, acc_b), now
-        )
-        ps.heading_a_deg = _extract_heading(src_a)
-        ps.heading_b_deg = _extract_heading(src_b)
+        if not rej_a:
+            ps.speed_a_kmh = self._speed_kmh(
+                src_a, ps.speed_det_a, None if is_zone_a else (lat_a, lon_a, acc_a), now
+            )
+            ps.heading_a_deg = _extract_heading(src_a)
+        if not rej_b:
+            ps.speed_b_kmh = self._speed_kmh(
+                src_b, ps.speed_det_b, None if is_zone_b else (lat_b, lon_b, acc_b), now
+            )
+            ps.heading_b_deg = _extract_heading(src_b)
         ps.vertical_accuracy_a_m = vacc_a
         ps.vertical_accuracy_b_m = vacc_b
 
@@ -1449,12 +1475,26 @@ class EntityDistanceCoordinator(DataUpdateCoordinator[GroupData]):
                     else None
                 ),
             }
+        # Each GPS entity's last accepted fix (and whether its latest fix was rejected).
+        payload["_fixes"] = {
+            e: [h[-1][0].isoformat(), *h[-1][1:], e in self._rejected]
+            for e, h in self._fixes.items()
+            if h
+        }
         await self._store.async_save(payload)
 
     async def _async_load_state(self) -> None:
         stored = await self._store.async_load()
         if not stored:
             return
+        for e, v in (stored.get("_fixes") or {}).items():
+            try:
+                t = _parse_aware(v[0])
+                acc = None if v[3] is None else float(v[3])
+                if t is not None:
+                    self._saved_fixes[e] = ((t, float(v[1]), float(v[2]), acc), bool(v[4]))
+            except (TypeError, ValueError, IndexError):
+                continue
         now_load = dt_util.now()
         today = now_load.date()
         for k, ps in self._pair_states.items():

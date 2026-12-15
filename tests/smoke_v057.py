@@ -9,9 +9,9 @@ Zone pair "Test Alice & Home" (Max speed > 0, fixture default 1000 km/h):
              no higher than that jump over the silence (no absurd speed).
 
 Tracker pair "Alice & Bob (2 entities)" (Max speed 0):
-  FIRST-FIX  after an entry reload (same start-up path as an HA restart) the first fix of
-             each device shows Approach Speed and ETA unknown, Direction kept; the next
-             fix gives a speed again.
+  FIRST-FIX  each device's last fix is saved: after an entry reload (same start-up path
+             as an HA restart) Bob's first fix gives the speed over the real time since his
+             last fix before the reload (not unknown, not a speed over seconds).
   RAW-SPEED  Bob drives at a steady ~36 km/h for > 2 min: Approach Speed is the true speed
              (+-10 %, nothing subtracted) and ETA = distance / speed.
   REPEAT     Bob parks and keeps re-sending the same position (the car stopped, phone still
@@ -182,20 +182,28 @@ def test_teleport_and_landing(z: Pair):
 
 
 def test_first_fix_after_restart(p: Pair):
-    section("FIRST-FIX: first fix after a (re)start -> speed / ETA unknown, direction kept")
+    section("FIRST-FIX: the last fix before a (re)start is kept at its real time")
+    inject(ALICE, _A_LAT)
+    inject(BOB, _A_LAT)
+    t0 = time.time()
+    time.sleep(p.settle)
     api(f"/config/config_entries/entry/{p.entry.entry_id}/reload", method="POST")
     wait_for(lambda: value(p.distance) != "missing" and value(p.direction) != "unavailable", 30)
-    time.sleep(3)
-    restored = value(p.direction)
+    time.sleep(20)
     inject(ALICE, _A_LAT)
     inject(BOB, _A_LAT + 50 * _STEP)  # ~5 km
+    real_kmh = 50 * _STEP * _M_PER_DEG / (time.time() - t0) * 3.6
     time.sleep(p.settle)
-    check("first fix: Approach Speed unknown", value(p.speed) in UNSET, value(p.speed))
-    check("first fix: ETA unknown", value(p.eta) in UNSET, value(p.eta))
+    s = kmh(p.speed)
     check(
-        "first fix: Direction kept",
-        value(p.direction) == restored,
-        f"{restored} -> {value(p.direction)}",
+        "first fix after the reload: diverging",
+        value(p.direction) == "diverging",
+        value(p.direction),
+    )
+    check(
+        f"speed over the real time since the last fix before the reload (~{real_kmh:.0f} km/h)",
+        s is not None and abs(s - real_kmh) <= 0.25 * real_kmh,
+        value(p.speed),
     )
 
 

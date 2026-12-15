@@ -438,6 +438,7 @@ class TestIsReliable:
         coordinator._resumed = set()
         coordinator._silent = set()
         coordinator._restored = {}
+        coordinator._saved_fixes = {}
         coordinator._min_updates_reliable = min_updates
         coordinator._updates_window_s = 600.0
         return coordinator
@@ -577,6 +578,7 @@ def _make_calc_pair_coordinator(
     coordinator._resumed = set()
     coordinator._silent = set()
     coordinator._restored = {}
+    coordinator._saved_fixes = {}
     coordinator._entities = entities
     coordinator._entry_threshold_m = entry_threshold_m
     coordinator._exit_threshold_m = exit_threshold_m
@@ -1243,6 +1245,7 @@ class TestCoordinatorProperties:
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
+        coord._saved_fixes = {}
         coord._entities = ["person.alice", "person.bob"]
         coord._bucket_thresholds = {
             BUCKET_VERY_NEAR: DEFAULT_ZONE_VERY_NEAR_M,
@@ -1861,6 +1864,7 @@ class TestCoordinatorAsyncRecalculate:
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
+        coord._saved_fixes = {}
         k = pair_key("person.alice", "person.bob")
         ps = PairState(entity_a_id=k[0], entity_b_id=k[1])
         ps.data_valid = True
@@ -1902,6 +1906,7 @@ class TestCoordinatorAsyncRecalculate:
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
+        coord._saved_fixes = {}
         k = pair_key("person.alice", "person.bob")
         ps = PairState(entity_a_id=k[0], entity_b_id=k[1])
         ps.data_valid = False
@@ -1951,6 +1956,7 @@ class TestCoordinatorAsyncUpdateData:
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
+        coord._saved_fixes = {}
         k = pair_key("person.alice", "person.bob")
         ps = PairState(entity_a_id=k[0], entity_b_id=k[1])
         ps.data_valid = False
@@ -1998,6 +2004,7 @@ class TestCoordinatorLoadState:
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
+        coord._saved_fixes = {}
         k = pair_key("person.alice", "person.bob")
         coord._pair_states = {k: PairState(entity_a_id=k[0], entity_b_id=k[1])}
         store = MagicMock()
@@ -2291,6 +2298,7 @@ class TestIsWithinGrace:
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
+        coord._saved_fixes = {}
         coord._grace_window_s = 900.0
         return coord
 
@@ -2547,6 +2555,7 @@ class TestGraceWindowConfig:
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
+        coord._saved_fixes = {}
         coord._grace_window_s = 60.0
         now = datetime.now(UTC)
         ps = PairState(entity_a_id="a", entity_b_id="b")
@@ -3432,6 +3441,7 @@ class TestResetProximityDuration:
         coord._resumed = set()
         coord._silent = set()
         coord._restored = {}
+        coord._saved_fixes = {}
         coord._pair_states = pair_states
         coord._store = MagicMock()
         coord._store.async_save = AsyncMock()

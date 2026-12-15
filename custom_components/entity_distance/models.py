@@ -122,26 +122,6 @@ class PairState:
     distance_m: float | None = None
     prev_distance_m: float | None = None
     prev_calc_time: datetime | None = None
-    # Direction/speed baseline: distance + time of the LAST REAL GPS fix (not timer
-    # ticks). prev_distance_m/prev_calc_time are rewritten every tick (incl. fix-less
-    # 1-min timer ticks) for the speed/teleport filter and display grace, so using them
-    # for direction compares a sparse fix against a ~seconds-old timer tick → false
-    # stationary + inflated implied speed. These advance only on a real fix so the delta
-    # spans the true inter-fix interval. Transient — not persisted; reset on restart.
-    last_fix_distance_m: float | None = None
-    last_fix_time: datetime | None = None
-    # Which sides were scanner zone-fallbacks (zone-centre coordinates) when the baseline
-    # above was taken. A switch between GPS and zone-centre coordinates looks like a
-    # teleport, so a flag change drops the baseline instead of producing a direction.
-    last_fix_fallback: tuple[bool, bool] = (False, False)
-    # Speed/teleport-filter baseline: distance + time of the last point where the pair
-    # distance moved by MORE than the GPS noise budget. Timer ticks and sub-noise updates
-    # (a stationary device jittering, or the OTHER device of the pair reporting while this
-    # one is silent) never re-stamp it, so a sparse real fix is measured against the true
-    # time since the pair last actually moved, not the seconds since the last tick/update.
-    # Transient — not persisted; reset on restart and whenever a zone side is involved.
-    speed_base_distance_m: float | None = None
-    speed_base_time: datetime | None = None
     # Bucket of the last valid distance. Persisted so a cross-midnight _invalidate()
     # credits the correct zone even after distance_m may have been superseded.
     last_bucket: str | None = None
@@ -149,11 +129,6 @@ class PairState:
     direction: str | None = None
     closing_speed_kmh: float | None = None
     eta_minutes: float | None = None
-    # Hysteresis: approaching/diverging must appear in 2 consecutive GPS fixes before
-    # committing. Suppresses single-tick indoor GPS oscillation false positives.
-    # Transient — not persisted to storage; resets to default on restart.
-    direction_candidate: str | None = None
-    direction_candidate_count: int = 0
 
     proximity: bool = False
     proximity_since: datetime | None = None
@@ -198,15 +173,6 @@ class PairState:
     # last_update_* so the Last Update sensor never shows a synthetic arrival. Transient.
     resync_ref_a: datetime | None = None
     resync_ref_b: datetime | None = None
-    # Position-fix arrivals (an update repeating exactly the previous coordinates is NOT one,
-    # so a cloud tracker re-sending a stale location cannot restart the speed clock).
-    # last_pos_update_* is the latest; prev_update_* the one before the current pending
-    # batch (overwritten at event time, before the calc). Lets the speed filter measure a
-    # silent device's first fix over its own silence. Transient.
-    last_pos_update_a: datetime | None = None
-    last_pos_update_b: datetime | None = None
-    prev_update_a: datetime | None = None
-    prev_update_b: datetime | None = None
 
     # Arrival times of valid observations per side (sliding "last N min" window).
     # Pruned by time on append and on read, so the size is bounded by the update

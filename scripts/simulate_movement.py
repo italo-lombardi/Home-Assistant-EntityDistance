@@ -89,17 +89,17 @@ def drive() -> None:
 
 
 def flight() -> None:
-    """Intercontinental jump: single huge position change → should trip speed filter
-    (teleport) and, with the grace window, hold last value rather than flap."""
+    """Intercontinental jump: single huge position change → over Max speed, so the fix is
+    ignored for that device and the pair keeps its last values (stays valid)."""
     print("Scenario: FLIGHT (teleport)")
     _gps(A, BASE_LAT, BASE_LON)
     _gps(B, BASE_LAT, BASE_LON + 0.001)
     _step("boarding — together", 65)
     # ~1450 km jump in one tick.
     _gps(A, 40.4168, -3.7038)  # Madrid
-    _step("in-flight fix (teleport) — expect speed_filter + grace hold", 65)
+    _step("in-flight fix (teleport) — expect it ignored, pair stays valid", 65)
     _gps(A, 40.4168, -3.7038)
-    _step("landed — recovering", 65)
+    _step("same position again — still too fast from the last accepted fix: ignored", 65)
 
 
 def blip() -> None:

@@ -30,7 +30,6 @@ def _coord(entities, resync_silence_s=600.0, max_speed_kmh=150.0):
     )
     coord._debouncer = MagicMock()
     coord._pending_updates = set()
-    coord._pending_fixes = set()
     coord._entity_to_pairs = {}
     for k in coord._pair_states:
         for e in k:
@@ -85,106 +84,88 @@ def _zone(lat=51.5, state="0", trackers=()):
 
 
 # ---------------------------------------------------------------------------
-# Fix 1: zone.* writes that are not position fixes
+# Zone writes: the zone is a fixed point, the person's own fixes give the rate
 # ---------------------------------------------------------------------------
 
 KZ = pair_key(P, Z)
+# Person fixes 1.112 km apart, 60 s apart: 66.7 km/h.
+_SPEED = 1112.0 / 60 * 3.6
 
 
 async def _person_vs_home(zone_write):
-    """Person fixes at +0 (1000 m), +60 (700 m); zone write at +90; person fix at +120 (400 m)."""
+    """Person fixes at +0, +60, +120 s moving toward home; a zone write at +90 s."""
     coord = _coord([P, Z], resync_silence_s=0.0)
     t0 = _t("12:00:00")
     _arrive(coord, _zone(trackers=["device_tracker.x"]), t0 - timedelta(hours=6))
-    await _recalc(coord, t0 - timedelta(hours=6), 1000.0)  # no person state yet: invalid
+    await _recalc(coord, t0 - timedelta(hours=6))  # no person state yet: invalid
     _arrive(coord, _person(P, 51.60), t0)
-    await _recalc(coord, t0, 1000.0)
+    await _recalc(coord, t0)
     _arrive(coord, _person(P, 51.59), t0 + timedelta(seconds=60))
-    ps = (await _recalc(coord, t0 + timedelta(seconds=60), 700.0))[KZ]
+    ps = (await _recalc(coord, t0 + timedelta(seconds=60)))[KZ]
     assert ps.direction == "approaching"
-    assert ps.closing_speed_kmh == pytest.approx(16.8)  # (300 - 20) m / 60 s
-    before = (ps.direction, ps.closing_speed_kmh, ps.eta_minutes, ps.last_fix_time)
+    assert ps.closing_speed_kmh == pytest.approx(_SPEED, rel=0.01)
+    before = (ps.direction, ps.closing_speed_kmh, ps.eta_minutes)
     _arrive(coord, zone_write, t0 + timedelta(seconds=90))
-    ps = (await _recalc(coord, t0 + timedelta(seconds=90), 700.0))[KZ]
-    during = (ps.direction, ps.closing_speed_kmh, ps.eta_minutes, ps.last_fix_time)
+    ps = (await _recalc(coord, t0 + timedelta(seconds=90)))[KZ]
+    during = (ps.direction, ps.closing_speed_kmh, ps.eta_minutes)
     _arrive(coord, _person(P, 51.58), t0 + timedelta(seconds=120))
-    ps = (await _recalc(coord, t0 + timedelta(seconds=120), 400.0))[KZ]
-    return before, during, ps, t0
+    ps = (await _recalc(coord, t0 + timedelta(seconds=120)))[KZ]
+    return before, during, ps, coord
 
 
 class TestZoneNonFixWrites:
     async def test_zone_attribute_only_write_is_not_a_fix(self):
         # zone.home rewrites its device_trackers list: same state, same lat/lon.
         write = _zone(trackers=["device_tracker.x", "device_tracker.y"])
-        before, during, ps, t0 = await _person_vs_home(write)
-        assert during == before  # direction/speed/ETA held, baseline not re-stamped
-        assert during[3] == t0 + timedelta(seconds=60)
-        # next person fix measured over the true person interval (60 s, not 30 s)
+        before, during, ps, coord = await _person_vs_home(write)
+        assert during == pytest.approx(before)
+        assert Z not in coord._fixes
         assert ps.direction == "approaching"
-        assert ps.closing_speed_kmh == pytest.approx(16.8)
-        assert ps.eta_minutes == pytest.approx(400 / (16.8 / 3.6) / 60)
-        assert ps.last_fix_time == t0 + timedelta(seconds=120)
+        assert ps.closing_speed_kmh == pytest.approx(_SPEED, rel=0.01)
+        assert ps.eta_minutes == pytest.approx(ps.distance_m / (_SPEED / 3.6) / 60, rel=0.01)
 
     async def test_zone_occupancy_change_is_not_a_fix(self):
         before, during, ps, _ = await _person_vs_home(
             _zone(state="1", trackers=["device_tracker.x"])
         )
-        assert during == before
-        assert ps.closing_speed_kmh == pytest.approx(16.8)
+        assert during == pytest.approx(before)
+        assert ps.closing_speed_kmh == pytest.approx(_SPEED, rel=0.01)
 
-    def test_zone_occupancy_change_not_in_fixes_does_not_rerun_direction(self):
-        # The intended rule at _calc_pair level: a pending zone side outside `fixes` is no fix.
-        coord = _coord([P, Z], resync_silence_s=0.0)
-        ps = coord._pair_states[KZ]
-        coord.states[Z] = _zone(state="1")
-        coord.states[P] = _person(P, 51.6)
-        t0 = _t("12:00:00")
-        ps.last_fix_distance_m, ps.last_fix_time = 1000.0, t0
-        ps.direction, ps.closing_speed_kmh = "approaching", 20.0
-        ps.last_fix_fallback = (False, False)
-        with patch(f"{_CO}.ha_distance", return_value=1000.0):
-            coord._calc_pair(ps, P, Z, t0 + timedelta(seconds=30), {Z}, set())
-        assert (ps.direction, ps.closing_speed_kmh) == ("approaching", 20.0)
-        assert ps.last_fix_time == t0
-
-    async def test_edited_zone_still_counts_as_a_fix(self):
+    async def test_edited_zone_moves_distance_not_speed(self):
         coord = _coord([P, Z], resync_silence_s=600.0)
         t0 = _t("12:00:00")
         _arrive(coord, _zone(), t0 - timedelta(hours=6))
         _arrive(coord, _person(P, 51.60), t0)
-        await _recalc(coord, t0, 1000.0)
+        await _recalc(coord, t0)
         _arrive(coord, _person(P, 51.59), t0 + timedelta(seconds=60))
-        await _recalc(coord, t0 + timedelta(seconds=60), 1000.0)
-        t2 = t0 + timedelta(seconds=120)
+        d_before = (await _recalc(coord, t0 + timedelta(seconds=60)))[KZ].distance_m
+        t2 = t0 + timedelta(seconds=90)
         _arrive(coord, _zone(lat=51.55), t2)  # zone moved: coordinates changed
-        assert coord._pending_fixes == {Z}
-        ps = (await _recalc(coord, t2, 500.0))[KZ]
-        # zone's prev_update is 6 h old: no silent-return, and it is not the speed interval
+        ps = (await _recalc(coord, t2))[KZ]
+        assert ps.distance_m < d_before - 5000
+        # The rate is the person's own fixes measured to the zone's new centre.
         assert ps.direction == "approaching"
-        assert ps.closing_speed_kmh == pytest.approx((500 - 20) / 60 * 3.6)
-        assert ps.last_fix_time == t2
-        assert ps.last_fix_distance_m == 500.0
+        assert ps.closing_speed_kmh == pytest.approx(_SPEED, rel=0.01)
 
-    @pytest.mark.parametrize("fallback_side", ["a", "b"])
-    def test_single_zone_fallback_side_keepalive_is_not_a_fix(self, fallback_side):
+    @pytest.mark.parametrize("scanner_first", [True, False])
+    async def test_scanner_keepalive_is_not_a_fix(self, scanner_first):
         # Scanner person (no GPS, state "home" -> zone.home centre) vs a GPS person.
         coord = _coord([P, Q], resync_silence_s=0.0)
         k = pair_key(P, Q)
-        ps = coord._pair_states[k]
-        scanner, gps = (P, Q) if fallback_side == "a" else (Q, P)
+        scanner, gps = (P, Q) if scanner_first else (Q, P)
         coord.states[Z] = _zone()
-        coord.states[scanner] = State(scanner, "home", {})
-        coord.states[gps] = _person(gps, 51.6)
         t0 = _t("12:00:00")
-        ps.last_fix_fallback = (fallback_side == "a", fallback_side == "b")
-        ps.last_fix_distance_m, ps.last_fix_time = 1000.0, t0
-        ps.direction = "approaching"
-        with patch(f"{_CO}.ha_distance", return_value=1000.0):
-            coord._calc_pair(ps, P, Q, t0 + timedelta(seconds=30), {scanner}, {scanner})
+        _arrive(coord, State(scanner, "home", {}), t0)
+        _arrive(coord, _person(gps, 51.60), t0)
+        await _recalc(coord, t0)
+        _arrive(coord, _person(gps, 51.59), t0 + timedelta(seconds=60))
+        ps = (await _recalc(coord, t0 + timedelta(seconds=60)))[k]
         assert ps.direction == "approaching"
-        assert ps.last_fix_time == t0
-        with patch(f"{_CO}.ha_distance", return_value=700.0):
-            coord._calc_pair(ps, P, Q, t0 + timedelta(seconds=60), {gps}, {gps})
+        speed = ps.closing_speed_kmh
+        # Scanner keepalive: fixed point, adds nothing, the GPS rate stays.
+        _arrive(coord, State(scanner, "home", {"battery": 50}), t0 + timedelta(seconds=90))
+        ps = (await _recalc(coord, t0 + timedelta(seconds=90)))[k]
+        assert coord._fixes[scanner] == []
         assert ps.direction == "approaching"
-        assert ps.last_fix_time == t0 + timedelta(seconds=60)
-        assert ps.closing_speed_kmh == pytest.approx((300 - 20) / 60 * 3.6)
+        assert ps.closing_speed_kmh == pytest.approx(speed)
+        assert speed == pytest.approx(_SPEED, rel=0.01)

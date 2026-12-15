@@ -163,6 +163,12 @@ class TestPersistence:
         ps = PairState(entity_a_id=k[0], entity_b_id=k[1])
 
         coordinator = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+        coordinator._fixes = {}
+        coordinator._rejected = {}
+        coordinator._resumed = set()
+        coordinator._silent = set()
+        coordinator._restored = {}
+        coordinator._saved_fixes = {}
         coordinator.hass = hass
         coordinator._entry = entry
         coordinator._entities = ["person.alice", "person.bob"]

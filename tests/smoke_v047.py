@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Smoke tests for Entity Distance v0.4.6 — N=2 direction hysteresis.
+"""Smoke tests for Entity Distance — indoor GPS flicker does not commit a direction.
 
-Fix verified: single indoor GPS oscillation tick must NOT flip direction to
-approaching. Only two consecutive GPS fixes showing the same direction should
-commit it. This prevents the 'approaching' binary sensor from flapping ON/OFF
-when both entities are stationary indoors with noisy GPS.
+Originally v0.4.6 (N=2 hysteresis). Since 0.5.2 there is no N=2: Direction is the sign
+of the least-squares slope of each side's last ~2 min of fixes, Stationary while that
+slope is inside the GPS noise line (per side max(15 m, 2 x mean accuracy) over the span,
+1 km/h floor). So:
+    - a bounce smaller than 2 x accuracy (here ~60 m at acc=40, line 80 m) never commits
+      a direction, out or back, and the Approaching binary sensor stays off;
+    - a real move commits on ONE fix (no second confirming fix needed).
+settle() parks both for > 120 s so the window holds only parked fixes (whatever the
+previous test or smoke left in it has aged out).
 
 Usage:
     python3 tests/smoke_v047.py
@@ -33,7 +38,6 @@ SLUG = "test_alice_test_bob"
 
 PASS = "\033[32mPASS\033[0m"
 FAIL = "\033[31mFAIL\033[0m"
-SKIP = "\033[33mSKIP\033[0m"
 
 results: list[tuple[str, bool, str]] = []
 
@@ -45,9 +49,14 @@ def api(path, method="GET", data=None):
         return json.loads(r.read())
 
 
+_nudge = 0
+
+
 def inject(entity_id, lat, lon, accuracy=40):
+    global _nudge
+    _nudge += 1
     attrs = {
-        "latitude": lat,
+        "latitude": lat + _nudge * 1e-10,  # < 1 mm: a unique state (and fix) per call
         "longitude": lon,
         "gps_accuracy": accuracy,
         "source_type": "gps",
@@ -92,118 +101,83 @@ def test_sensors_available():
     check("Approaching binary sensor exists", s2 is not None)
 
 
+_HOME = (53.3498, -6.2603)
+_BOUNCE_DLAT = 0.00054  # ~60 m: under the 80 m noise line at acc=40
+
+
+def settle(accuracy=40):
+    """Park both at _HOME for > 120 s: the slope window then holds only parked fixes."""
+    for wait in (125, 7):
+        inject("device_tracker.test_alice", *_HOME, accuracy=accuracy)
+        inject("device_tracker.test_bob", *_HOME, accuracy=accuracy)
+        time.sleep(wait)
+
+
+def _dir():
+    s = state(f"sensor.{SLUG}_direction")
+    return s["state"] if s else "missing"
+
+
 def test_single_oscillating_tick_suppressed():
-    """Indoor GPS drift: single tick where distance shrinks must NOT fire approaching.
+    """Indoor GPS drift: a bounce inside the noise line must NOT commit a direction.
 
-    Scenario mirrors a user at home all day with GPS acc=40m oscillating ±45m.
-    Alice and Bob both stationary. One GPS update shows distance shrinking 50m.
-    With N=2 hysteresis, this single tick stays stationary.
+    Both parked at home, acc=40 (noise line 2 x 40 = 80 m). Bob's GPS bounces ~60 m out
+    and straight back: Direction stays Stationary throughout.
     """
-    section("Single indoor GPS oscillation does NOT commit approaching")
+    section("Single indoor GPS oscillation does NOT commit a direction")
 
-    # Both stationary at home — set baseline. Drive bob to home, then a second near-identical
-    # fix (sub-threshold jitter) so the motion delta computes a genuine `stationary` reading.
-    # (A single park-at-home inject after a prior approach would otherwise still read the
-    # held `approaching` from that approach — direction holds between fixes by design.)
-    inject("device_tracker.test_alice", 53.3498, -6.2603, accuracy=40)
-    inject("device_tracker.test_bob", 53.3498, -6.2603, accuracy=40)
-    time.sleep(7)
-    inject("device_tracker.test_bob", 53.34982, -6.2603, accuracy=40)  # ~2m jitter → stationary
-    time.sleep(7)
+    settle()
+    d = _dir()
+    check("Baseline direction is stationary (both parked > 120 s)", d == "stationary", d)
 
-    s_baseline = state(f"sensor.{SLUG}_direction")
+    inject("device_tracker.test_bob", _HOME[0] - _BOUNCE_DLAT, _HOME[1], accuracy=40)  # out
+    time.sleep(7)
+    d = _dir()
+    check("Bounce out (~60 m < 80 m noise line) stays stationary", d == "stationary", d)
+
+    inject("device_tracker.test_bob", *_HOME, accuracy=40)  # and straight back
+    time.sleep(7)
+    d = _dir()
+    check("Bounce back also stays stationary", d == "stationary", d)
+
+    s = state(f"binary_sensor.{SLUG}_approaching")
     check(
-        "Baseline direction is stationary (both at same location)",
-        s_baseline is not None and s_baseline["state"] in ("stationary", "unknown"),
-        s_baseline["state"] if s_baseline else "missing",
+        "Approaching binary sensor stayed off through the bounce",
+        s is not None and s["state"] == "off",
+        s["state"] if s else "missing",
     )
 
-    # Single GPS oscillation: bob drifts 50m (within ±45m indoor noise)
-    # delta ≈ 50m, threshold with acc=40 on both sides ≈ max(15, 4*40*0.15)=24m
-    # This exceeds threshold, so WITHOUT hysteresis it would flip to approaching.
-    inject("device_tracker.test_bob", 53.3494, -6.2603, accuracy=40)  # ~44m drift
+
+def test_one_fix_commits_departure():
+    """Real departure: ONE fix beyond the noise line commits diverging (no N=2 wait)."""
+    section("One GPS fix commits direction (real departure)")
+
+    settle(accuracy=15)
+    inject("device_tracker.test_bob", 53.3558, -6.2603, accuracy=15)  # ~666 m away
     time.sleep(7)
+    d = _dir()
+    check("First departure fix commits diverging", d == "diverging", d)
 
-    s_after = state(f"sensor.{SLUG}_direction")
-    check(
-        "Single oscillating tick stays stationary (N=2 hysteresis suppressed)",
-        s_after is not None and s_after["state"] in ("stationary", "unknown"),
-        s_after["state"] if s_after else "missing",
-    )
-
-    s_approaching = state(f"binary_sensor.{SLUG}_in_proximity")
-    # We're close enough to be in proximity, but check direction didn't fire
-    print(f"  [info]  in_proximity={s_approaching['state'] if s_approaching else 'missing'}")
-
-
-def test_two_consecutive_approaching_commits():
-    """Real departure: two GPS fixes both showing distance increase → diverging commits.
-
-    Two confirming ticks required; single tick stays stationary.
-    Tests that N=2 does NOT suppress legitimate departures.
-    """
-    section("Two consecutive GPS fixes commit direction (real departure)")
-
-    # Baseline: both at same spot
-    inject("device_tracker.test_alice", 53.3498, -6.2603, accuracy=15)
-    inject("device_tracker.test_bob", 53.3498, -6.2603, accuracy=15)
+    inject("device_tracker.test_bob", 53.3618, -6.2603, accuracy=15)  # another ~666 m
     time.sleep(7)
-
-    # First diverging tick — candidate only (direction stays stationary)
-    inject("device_tracker.test_bob", 53.3558, -6.2603, accuracy=15)  # ~666m away
-    time.sleep(7)
-
-    s_first = state(f"sensor.{SLUG}_direction")
-    check(
-        "After first diverging tick: stationary (candidate recorded, not yet committed)",
-        s_first is not None and s_first["state"] in ("stationary", "diverging"),
-        s_first["state"] if s_first else "missing",
-    )
-
-    # Second confirming diverging tick — commits direction
-    inject("device_tracker.test_bob", 53.3618, -6.2603, accuracy=15)  # another ~666m
-    time.sleep(7)
-
-    s_second = state(f"sensor.{SLUG}_direction")
-    check(
-        "After second confirming diverging tick: direction committed to diverging",
-        s_second is not None and s_second["state"] == "diverging",
-        s_second["state"] if s_second else "missing",
-    )
+    d = _dir()
+    check("Second departure fix still diverging", d == "diverging", d)
 
 
 def test_oscillation_then_real_departure():
-    """Oscillation then departure: flicker suppressed, real movement detected."""
+    """Oscillation then departure: flicker suppressed, real movement detected at once."""
     section("Oscillation then real departure — flicker suppressed, departure detected")
 
-    # Both stationary
-    inject("device_tracker.test_alice", 53.3498, -6.2603, accuracy=40)
-    inject("device_tracker.test_bob", 53.3498, -6.2603, accuracy=40)
+    settle()  # Bob drives back from ~1.3 km and parks
+    inject("device_tracker.test_bob", _HOME[0] - _BOUNCE_DLAT, _HOME[1], accuracy=40)
     time.sleep(7)
+    d = _dir()
+    check("Oscillation tick suppressed (still stationary)", d == "stationary", d)
 
-    # Oscillate once (approaching) — should suppress
-    inject("device_tracker.test_bob", 53.3494, -6.2603, accuracy=40)  # 44m drift
-    time.sleep(7)
-
-    s_flicker = state(f"sensor.{SLUG}_direction")
-    check(
-        "Oscillation tick suppressed (still stationary)",
-        s_flicker is not None and s_flicker["state"] in ("stationary", "unknown"),
-        s_flicker["state"] if s_flicker else "missing",
-    )
-
-    # Real departure — two confirming ticks diverging
     inject("device_tracker.test_bob", 53.3558, -6.2603, accuracy=15)
     time.sleep(7)
-    inject("device_tracker.test_bob", 53.3618, -6.2603, accuracy=15)
-    time.sleep(7)
-
-    s_departure = state(f"sensor.{SLUG}_direction")
-    check(
-        "Real departure detected (diverging committed after 2 confirming ticks)",
-        s_departure is not None and s_departure["state"] == "diverging",
-        s_departure["state"] if s_departure else "missing",
-    )
+    d = _dir()
+    check("Real departure detected on its first fix (diverging)", d == "diverging", d)
 
 
 # ---------------------------------------------------------------------------
@@ -226,12 +200,12 @@ def summary():
 
 
 if __name__ == "__main__":
-    print("\nEntity Distance v0.4.6 Smoke Tests — N=2 direction hysteresis")
+    print("\nEntity Distance Smoke Tests — indoor GPS flicker vs real departure")
     print(f"HA: {HA}  slug: {SLUG}\n")
 
     test_sensors_available()
     test_single_oscillating_tick_suppressed()
-    test_two_consecutive_approaching_commits()
+    test_one_fix_commits_departure()
     test_oscillation_then_real_departure()
 
     ok = summary()

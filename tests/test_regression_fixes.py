@@ -43,6 +43,12 @@ def _make_coordinator(
     from custom_components.entity_distance.coordinator import EntityDistanceCoordinator
 
     coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+    coord._fixes = {}
+    coord._rejected = {}
+    coord._resumed = set()
+    coord._silent = set()
+    coord._restored = {}
+    coord._saved_fixes = {}
     coord.hass = MagicMock()
     coord._entry = MagicMock()
     coord._entities = ["person.alice", "person.bob"]
@@ -323,6 +329,12 @@ class TestProximityRestartGap:
         )
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+        coord._fixes = {}
+        coord._rejected = {}
+        coord._resumed = set()
+        coord._silent = set()
+        coord._restored = {}
+        coord._saved_fixes = {}
         coord._pair_states = {
             pair_key("person.alice", "person.bob"): _fresh_pair(),
         }
@@ -360,6 +372,12 @@ class TestProximityRestartGap:
         )
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+        coord._fixes = {}
+        coord._rejected = {}
+        coord._resumed = set()
+        coord._silent = set()
+        coord._restored = {}
+        coord._saved_fixes = {}
         coord._pair_states = {
             pair_key("person.alice", "person.bob"): _fresh_pair(),
         }
@@ -1004,6 +1022,12 @@ class TestPrevCalcTimePersistence:
         )
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+        coord._fixes = {}
+        coord._rejected = {}
+        coord._resumed = set()
+        coord._silent = set()
+        coord._restored = {}
+        coord._saved_fixes = {}
         coord._pair_states = {
             pair_key("person.alice", "person.bob"): _fresh_pair(),
         }
@@ -1554,6 +1578,12 @@ class TestResyncHoldFlushesProximity:
             k = pair_key("person.alice", "zone.home")
             lu_a, lu_b = _NOW - timedelta(seconds=10), None
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+        coord._fixes = {}
+        coord._rejected = {}
+        coord._resumed = set()
+        coord._silent = set()
+        coord._restored = {}
+        coord._saved_fixes = {}
         coord.hass = MagicMock()
         coord.hass.states.get = MagicMock(side_effect=get)
         coord._entities = entities
@@ -1777,6 +1807,12 @@ class TestLoadStateLastBucketCredit:
         from custom_components.entity_distance.models import pair_key
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+        coord._fixes = {}
+        coord._rejected = {}
+        coord._resumed = set()
+        coord._silent = set()
+        coord._restored = {}
+        coord._saved_fixes = {}
         coord._pair_states = {
             pair_key("person.alice", "person.bob"): _fresh_pair(),
         }
@@ -1979,6 +2015,12 @@ class TestReg1PrevCalcTimeAnchor:
         from custom_components.entity_distance.models import pair_key
 
         coord = EntityDistanceCoordinator.__new__(EntityDistanceCoordinator)
+        coord._fixes = {}
+        coord._rejected = {}
+        coord._resumed = set()
+        coord._silent = set()
+        coord._restored = {}
+        coord._saved_fixes = {}
         coord._pair_states = {pair_key("person.alice", "person.bob"): _fresh_pair()}
 
         # proximity_since = 10:00, prev_calc_time = 11:30. The committed duration never

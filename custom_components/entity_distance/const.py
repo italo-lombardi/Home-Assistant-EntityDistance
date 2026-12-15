@@ -42,25 +42,22 @@ MIN_RESYNC_HOLD_S = 0
 MAX_RESYNC_HOLD_S = 300
 MAX_DEBOUNCE_S = 60
 
-STATIONARY_THRESHOLD_FACTOR = 0.15
+# Noise line of the slope estimator: per GPS side, max(15 m, 2 x mean GPS accuracy) over
+# its fix span. gps_accuracy is the ~68% (1 sigma) radius; the radial part of the difference
+# of two fixes has sigma ~ accuracy, so 2x is a ~95% line. 15 m = 2 sigma of a good
+# open-sky consumer fix, also used when accuracy is 0 or missing.
+STATIONARY_THRESHOLD_FACTOR = 2.0
 STATIONARY_THRESHOLD_MIN_M = 15.0
 
-# A distance delta at least this many × the per-tick stationary threshold is an
-# unambiguous move — commit approaching/diverging immediately instead of waiting for the
-# N=2 hysteresis confirmation. Keeps the 0.4.6 indoor-flicker fix (small ±noise moves
-# still need 2 consecutive fixes) while letting a real drive latch on the first fix.
-# Calibration knob: raise to demand a larger confident move, lower to commit sooner.
-CONFIDENT_MOVE_FACTOR = 4.0
-
-# Minimum real-fix interval (seconds) for computing direction / closing speed. Two genuine
-# GPS fixes arriving only a second or two apart (rapid-fire trackers, debounce=0) often
-# carry a GPS position jump that, divided by the tiny interval, yields an impossible speed
-# (observed 510 km/h over a 1.9s pair). The speed/teleport FILTER already ignores sub-5s
-# pairs; mirror that floor here so the DISPLAYED direction/speed are not derived from a
-# sub-interval the physics can't support. On a too-short interval the tick holds the last
-# direction and does NOT advance the baseline, so the interval accumulates until the next
-# fix spans a meaningful window.
-DIRECTION_MIN_INTERVAL_S = 5.0
+# Slope window: each side's rate is the least-squares slope over its fixes of the last
+# SLOPE_WINDOW_S seconds plus the fix just before them (so a sparse tracker spans its own
+# gap). 2 min: a walker (1.4 m/s) moves 170 m, beyond the noise line of a 65 m-accuracy
+# phone, and a car's speed is roughly steady over one traffic-light cycle.
+SLOPE_WINDOW_S = 120.0
+# The fixes inside the window are used alone (without the older fix before them) only when
+# their rate is at least this many x their own noise line: a move barely above GPS noise
+# (two fixes seconds apart, a few metres over the line) is not trusted on its own.
+WINDOW_RATE_TRUST_FACTOR = 2.0
 # Approach speed below which ETA is unknown (walking-pace GPS jitter, not a real approach).
 ETA_MIN_SPEED_KMH = 1.0
 

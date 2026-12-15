@@ -450,17 +450,26 @@ def summary():
     return len(failed) == 0
 
 
+def _park(alice_lat):
+    """Park Alice at alice_lat and Bob at 53.35 for > 120 s (re-sent every 20 s).
+
+    Since 0.5.2 a side's rate is the slope over its fixes of the last 120 s (plus the one
+    before): parking first leaves only parked fixes in the window before each move.
+    """
+    for _ in range(8):
+        inject("device_tracker.test_alice", alice_lat, -6.2603)
+        inject("device_tracker.test_bob", 53.3500, -6.2603)
+        time.sleep(20)
+
+
 def test_approaching_binary_sensor():
     section("Approaching binary sensor")
-    # N=2 hysteresis: need two consecutive GPS fixes in same direction to commit.
-    # Three injects: baseline, first approach (candidate), second approach (commits).
-    inject("device_tracker.test_alice", 53.3600, -6.2603)  # baseline
+    # Parked ~1.1 km apart, then Alice moves toward Bob in two steps.
+    _park(53.3600)
+    inject("device_tracker.test_alice", 53.3550, -6.2603)
     inject("device_tracker.test_bob", 53.3500, -6.2603)
     time.sleep(6)
-    inject("device_tracker.test_alice", 53.3550, -6.2603)  # first approach tick (candidate)
-    inject("device_tracker.test_bob", 53.3500, -6.2603)
-    time.sleep(6)
-    inject("device_tracker.test_alice", 53.3520, -6.2603)  # second confirming tick (commits)
+    inject("device_tracker.test_alice", 53.3520, -6.2603)
     inject("device_tracker.test_bob", 53.3500, -6.2603)
     time.sleep(6)
 
@@ -473,11 +482,12 @@ def test_approaching_binary_sensor():
             s["state"],
         )
 
-    # Now move Alice away from Bob — two confirming diverging ticks
-    inject("device_tracker.test_alice", 53.3550, -6.2603)  # first diverging tick
+    # Parked ~220 m apart, then Alice moves away from Bob in two steps.
+    _park(53.3520)
+    inject("device_tracker.test_alice", 53.3550, -6.2603)
     inject("device_tracker.test_bob", 53.3500, -6.2603)
     time.sleep(6)
-    inject("device_tracker.test_alice", 53.3600, -6.2603)  # second confirming tick
+    inject("device_tracker.test_alice", 53.3600, -6.2603)
     inject("device_tracker.test_bob", 53.3500, -6.2603)
     time.sleep(6)
 

@@ -486,7 +486,7 @@ class EtaSensor(EntityDistanceSensorBase):
         # no ETA (not approaching), expose WHY here so a card can show a reason
         # instead of a bare unknown.
         ps = self._pair
-        # Approaching with no ETA (below ETA_MIN_SPEED_KMH, or speed unknown) is
+        # Approaching with no ETA (speed not known yet) is
         # still approaching: the status follows the direction, not the number.
         if ps.eta_minutes is not None or ps.direction == DIRECTION_APPROACHING:
             status = "approaching"
